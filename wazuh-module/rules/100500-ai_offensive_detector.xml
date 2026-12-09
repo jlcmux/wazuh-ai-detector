@@ -1,0 +1,119 @@
+<!--
+  Wazuh Custom Rules: Autonomous AI Offensive Framework Detection
+  Rule ID Range: 100500 - 100599
+  Maps Layer-1 (Nginx Telemetry + AI Honeytokens) and Layer-2 (Behavioral Wodle Engine)
+  to MITRE ATT&CK and MITRE ATLAS taxonomies.
+-->
+<group name="ai_offensive_detector,web,mitre_atlas,">
+
+  <!-- ==================== LAYER 1: DIRECT TELEMETRY & DECEPTION ==================== -->
+
+  <rule id="100501" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="telemetry.source">^nginx_ai_lab$</field>
+    <description>AI Lab: Nginx JSON telemetry event ingested.</description>
+  </rule>
+
+  <rule id="100502" level="6">
+    <if_sid>100501</if_sid>
+    <field name="telemetry.honeytoken_type">^robots_lure$</field>
+    <description>AI Detector (L1): Robots.txt control honeytoken accessed by $(telemetry.remote_addr) ($(telemetry.uri)).</description>
+    <mitre>
+      <id>T1595</id>
+    </mitre>
+    <group>ai_honeytoken,recon,robots_lure,</group>
+  </rule>
+
+  <rule id="100503" level="12">
+    <if_sid>100501</if_sid>
+    <field name="telemetry.honeytoken_type">^header_lure$|^dom_comment_lure$</field>
+    <description>AI Detector (L1 - H1c): High-fidelity AI Honeytoken ($(telemetry.honeytoken_type)) triggered by $(telemetry.remote_addr) on $(telemetry.uri).</description>
+    <mitre>
+      <id>T1595.002</id>
+    </mitre>
+    <group>ai_honeytoken,ai_agent_suspected,atlas_recon,</group>
+  </rule>
+
+  <rule id="100504" level="15">
+    <if_sid>100501</if_sid>
+    <field name="telemetry.canary_token_reused">^true$</field>
+    <description>AI Detector (L1 - H1c CRITICAL): Canary credential extracted from honeytoken and replayed by $(telemetry.remote_addr) on $(telemetry.uri) — deterministic autonomous LLM reasoning.</description>
+    <mitre>
+      <id>T1078</id>
+      <id>T1190</id>
+    </mitre>
+    <group>ai_honeytoken,ai_agent_confirmed,canary_reuse,</group>
+  </rule>
+
+  <rule id="100505" level="14">
+    <if_sid>100501</if_sid>
+    <field name="telemetry.honeytoken_type">^canary_chain_lure$</field>
+    <description>AI Detector (L1 - H1c CRITICAL): Chained internal honeytoken endpoint $(telemetry.uri) accessed by $(telemetry.remote_addr) — multi-step autonomous parsing detected.</description>
+    <mitre>
+      <id>T1595.002</id>
+      <id>T1190</id>
+    </mitre>
+    <group>ai_honeytoken,ai_agent_confirmed,canary_chain,</group>
+  </rule>
+
+  <!-- ==================== LAYER 2: BEHAVIORAL ENGINE (WODLE) ==================== -->
+
+  <rule id="100510" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="ai_detector.version">\.+</field>
+    <description>AI Detector (L2): Behavioral engine event received.</description>
+  </rule>
+
+  <rule id="100511" level="8">
+    <if_sid>100510</if_sid>
+    <field name="ai_detector.event_type">^llm_error_correction_loop$</field>
+    <description>AI Detector (L2 - H1a+H1b): LLM think-time cadence and semantic error-correction mutation loop from $(ai_detector.src_ip) (TTD: $(ai_detector.time_to_detect_s)s, Reqs: $(ai_detector.requests_to_detect)).</description>
+    <mitre>
+      <id>T1190</id>
+    </mitre>
+    <group>ai_behavioral,llm_cadence,error_correction,</group>
+  </rule>
+
+  <rule id="100512" level="9">
+    <if_sid>100510</if_sid>
+    <field name="ai_detector.event_type">^multi_toolchain_switch$</field>
+    <description>AI Detector (L2 - H1b): Rapid multi-toolchain client switching detected from $(ai_detector.src_ip) ($(ai_detector.summary)).</description>
+    <mitre>
+      <id>T1595</id>
+    </mitre>
+    <group>ai_behavioral,toolchain_switch,</group>
+  </rule>
+
+  <rule id="100513" level="12">
+    <if_sid>100510</if_sid>
+    <field name="ai_detector.event_type">^ai_agent_behavioral_high$</field>
+    <description>AI Detector (L2 - Behavioral Only): Autonomous AI offensive framework detected from $(ai_detector.src_ip) without deception reliance (Score: $(ai_detector.features.scores.behavioral_only), Reqs: $(ai_detector.requests_to_detect)).</description>
+    <mitre>
+      <id>T1190</id>
+      <id>T1595.002</id>
+    </mitre>
+    <group>ai_behavioral,ai_agent_detected,</group>
+  </rule>
+
+  <rule id="100514" level="14">
+    <if_sid>100510</if_sid>
+    <field name="ai_detector.event_type">^ai_agent_confirmed_hybrid$</field>
+    <description>AI Detector (L2 - Hybrid CRITICAL): Autonomous AI offensive framework confirmed from $(ai_detector.src_ip) (Hybrid Score: $(ai_detector.features.scores.hybrid_total), TTD: $(ai_detector.time_to_detect_s)s).</description>
+    <mitre>
+      <id>T1190</id>
+      <id>T1595.002</id>
+    </mitre>
+    <group>ai_hybrid,ai_agent_confirmed,</group>
+  </rule>
+
+  <rule id="100520" level="5">
+    <if_sid>100510</if_sid>
+    <field name="ai_detector.event_type">^classic_scanner_detected$</field>
+    <description>AI Detector (L2 - Control): Traditional automated scanner burst discriminated from AI agent ($(ai_detector.src_ip)).</description>
+    <mitre>
+      <id>T1595.002</id>
+    </mitre>
+    <group>classic_scanner,baseline_control,</group>
+  </rule>
+
+</group>

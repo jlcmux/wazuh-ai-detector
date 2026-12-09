@@ -1,0 +1,14 @@
+[Unit]
+Description=Wazuh AI Offensive Framework Detector (Behavioral & Cognitive Deception Engine)
+After=network.target nginx.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -u /opt/wazuh-ai-detector/ai_agent_detector.py --follow --input /var/log/nginx/telemetry.jsonl --output /var/log/ai-detector/alerts.jsonl
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,28 @@
+# Secrets & local environment
+.env
+.env.example
+*.key
+*.pem
+
+# Local research lab, datasets, experiment runners, and paper drafting files
+# (kept locally on disk, excluded from public tool repository)
+paper/
+experiments/
+analysis/
+data/
+config/
+baselines/
+strix_runs/
+docker-compose.yml
+generate-indexer-certs.yml
+wazuh-module/rules/213000-agentic_ai_web.xml
+
+# Python & LaTeX caches
+__pycache__/
+*.pyc
+.venv/
+*.aux
+*.log
+*.out
+*.fls
+*.fdb_latexmk
