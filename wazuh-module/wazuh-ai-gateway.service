@@ -1,0 +1,25 @@
+[Unit]
+Description=Wazuh AI Cognitive Defense Gateway v1.0 (JA4H + Polymorphic Deception + API Tarpit)
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/default/wazuh-ai-gateway
+ExecStart=/usr/bin/python3 -u /opt/wazuh-ai-detector/cognitive_gateway.py \
+  --listen-port ${AI_LISTEN_PORT} \
+  --upstream-host ${AI_UPSTREAM_HOST} \
+  --upstream-port ${AI_UPSTREAM_PORT} \
+  --app-profile ${AI_APP_PROFILE} \
+  --deception-mode ${AI_DECEPTION_MODE} \
+  --defense-mode ${AI_DEFENSE_MODE} \
+  --trusted-proxies "${AI_TRUSTED_PROXIES}" \
+  --telemetry-log /var/log/nginx/telemetry.jsonl \
+  --combined-log /var/log/nginx/access.log \
+  --containment-file /var/log/ai-detector/containment_state.json
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

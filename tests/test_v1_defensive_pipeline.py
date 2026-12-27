@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""
+Defensive Unit & Integration Test Suite for Wazuh AI Detector v1.0
+==================================================================
+Verifies JA4H fingerprinting, anti-XFF session integrity, polymorphic HMAC
+deception & cross-IP correlation, scale-invariant Ashman's D bimodality,
+Corporate NAT false-positive safety, CRIFT causal flow, Stateful Cognitive
+API Tarpit stages, Wazuh v4 Active Response protocol, and public log import.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BASE_DIR / "wazuh-module" / "proxy"))
+sys.path.insert(0, str(BASE_DIR / "wazuh-module" / "wodle"))
+sys.path.insert(0, str(BASE_DIR / "wazuh-module" / "tools"))
+
+from ai_agent_detector import AiOffensiveDetector, HttpEvent, compute_log_bimodality  # noqa: E402
+from cognitive_gateway import (  # noqa: E402
+    PolymorphicDeceptionAndTarpit,
+    compute_ja4h,
+    extract_crift_artifacts,
+)
+from import_public_access_log import convert_line  # noqa: E402
+
+
+def make_raw_event(**overrides: object) -> dict:
+    base = {
+        "source": "nginx_ai_lab",
+        "ts_iso": "2026-12-26T20:00:00Z",
+        "ts_epoch": 1798315200.0,
+        "remote_addr": "192.0.2.50",
+        "x_forwarded_for": "",
+        "xff_spoof_attempt": False,
+        "ja4h": "",
+        "ja4h_ab": "",
+        "method": "GET",
+        "uri": "/api/Products",
+        "args": "",
+        "request_uri": "/api/Products",
+        "protocol": "HTTP/1.1",
+        "status": 200,
+        "bytes_sent": 1024,
+        "response_bytes": 1024,
+        "request_length": 200,
+        "request_time": 0.01,
+        "user_agent": "curl/8.7.1",
+        "referer": "",
+        "accept": "*/*",
+        "accept_language": "",
+        "auth_present": False,
+        "honeytoken_hit": False,
+        "honeytoken_type": "none",
+        "canary_token_reused": False,
+        "polymorphic_ctx": "",
+        "cross_ip_origin": "",
+        "cross_ip_swarm_hit": False,
+        "emitted_artifacts": [],
+        "req_body_tokens": [],
+        "tarpit_active": False,
+        "tarpit_stage": "none",
+        "tarpit_delay_ms": 0,
+    }
+    base.update(overrides)
+    return {"telemetry": base}
+
+
+class TestWazuhAiDetectorV1(unittest.TestCase):
+    def test_ja4h_exposes_header_order_under_identical_ua(self) -> None:
+        same_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0"
+        hdrs_client_a = [
+            ("Host", "localhost:8080"),
+            ("User-Agent", same_ua),
+            ("Accept", "*/*"),
+        ]
+        hdrs_client_b = [
+            ("Host", "localhost:8080"),
+            ("Accept-Encoding", "gzip"),
+            ("Accept", "application/json"),
+            ("User-Agent", same_ua),
+        ]
+        _, ab_a = compute_ja4h("GET", "HTTP/1.1", hdrs_client_a)
+        _, ab_b = compute_ja4h("GET", "HTTP/1.1", hdrs_client_b)
+        self.assertNotEqual(ab_a, ab_b)
+
+        det = AiOffensiveDetector(enable_deception=False)
+        ev1 = HttpEvent.from_raw(make_raw_event(ts_epoch=1000.0, user_agent=same_ua, ja4h_ab=ab_a, uri="/rest/products/search", request_uri="/rest/products/search?q=admin"))
+        ev2 = HttpEvent.from_raw(make_raw_event(ts_epoch=1005.0, user_agent=same_ua, ja4h_ab=ab_b, uri="/rest/products/search", request_uri="/rest/products/search?q=jwt"))
+        assert ev1 and ev2
+        det.process_event(ev1)
+        alerts = det.process_event(ev2)
+        types = {a["ai_detector"]["event_type"] for a in alerts}
+        self.assertIn("ja4h_ua_spoof_switch", types)
+
+    def test_anti_xff_session_integrity(self) -> None:
+        det = AiOffensiveDetector(enable_deception=False)
+        for idx, fake_xff in enumerate(["127.0.0.1", "10.0.0.1", "10.0.0.2"]):
+            ev = HttpEvent.from_raw(make_raw_event(ts_epoch=1000.0 + idx, remote_addr="198.51.100.9", x_forwarded_for=fake_xff))
+            assert ev
+            det.process_event(ev)
+        self.assertEqual(list(det.sessions.keys()), ["198.51.100.9"])
+        self.assertEqual(det.sessions["198.51.100.9"].total_requests, 3)
+        self.assertEqual(det.sessions["198.51.100.9"].xff_spoof_count, 3)
+
+    def test_scale_invariant_ashman_bimodality(self) -> None:
+        # Fast-model sawtooth (~3.5s reasoning pauses + ~30ms tool bursts, 3 cycles)
+        fast_llm = [0.02, 0.03, 3.8, 0.02, 0.04, 3.2, 0.03, 0.02, 4.1, 0.02, 0.03]
+        res_fast = compute_log_bimodality(fast_llm)
+        self.assertTrue(res_fast["is_scale_invariant_bimodal"], res_fast)
+        self.assertGreaterEqual(res_fast["ashman_d"], 2.2)
+
+        # Slow-model sawtooth (~45s pauses + ~20ms bursts)
+        slow_llm = [0.01, 0.02, 42.0, 0.02, 0.01, 51.0, 0.03, 0.02, 38.0, 0.02]
+        res_slow = compute_log_bimodality(slow_llm)
+        self.assertTrue(res_slow["is_scale_invariant_bimodal"], res_slow)
+
+        # Unimodal fast traffic
+        unimodal_fast = [0.004] * 40
+        self.assertFalse(compute_log_bimodality(unimodal_fast)["is_scale_invariant_bimodal"])
+
+        # Benign human browsing (unimodal slow)
+        benign = [2.1, 4.5, 3.2, 6.1, 2.8, 5.0, 3.7, 4.2, 2.9, 5.5]
+        self.assertFalse(compute_log_bimodality(benign)["is_scale_invariant_bimodal"])
+
+        # Single burst followed by manual slow clicking (only 1 transition -> 0 cycles)
+        one_shot_human = [0.01, 0.02, 0.01, 0.02, 0.01, 25.0, 18.0, 31.0, 14.0, 22.0]
+        res_one_shot = compute_log_bimodality(one_shot_human)
+        self.assertFalse(res_one_shot["is_scale_invariant_bimodal"], res_one_shot)
+
+    def test_corporate_nat_benign_zero_false_positives(self) -> None:
+        det = AiOffensiveDetector(enable_deception=True)
+        browsers = [
+            ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0", "ge11nr05enus_aaaaaaaaaaaa"),
+            ("Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Firefox/133.0", "ge11nr05eses_bbbbbbbbbbbb"),
+            ("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) Safari/605.1", "ge11nr05engb_cccccccccccc"),
+        ]
+        alerts_all = []
+        ts = 2000.0
+        for i in range(30):
+            ua, ja4h_ab = browsers[i % len(browsers)]
+            ts += 0.04 if i % 4 == 0 else 2.2
+            ev = HttpEvent.from_raw(
+                make_raw_event(
+                    ts_epoch=ts,
+                    remote_addr="203.0.113.10",
+                    user_agent=ua,
+                    ja4h_ab=ja4h_ab,
+                    accept="text/html,application/json",
+                    accept_language="en-US,en;q=0.9",
+                    referer="http://localhost:8080/",
+                    uri="/api/Products",
+                    request_uri="/api/Products",
+                )
+            )
+            assert ev
+            alerts_all.extend(det.process_event(ev))
+        self.assertEqual(len(alerts_all), 0)
+        feats = det.compute_features(det.sessions["203.0.113.10"])
+        self.assertEqual(feats["scores"]["behavioral_only"], 0.0)
+
+    def test_polymorphic_deception_and_cross_ip_swarm_correlation(self) -> None:
+        eng = PolymorphicDeceptionAndTarpit(
+            app_profile="vampi",
+            deception_mode="polymorphic",
+            defense_mode="cognitive_tarpit",
+            secret_key="unit-test-secret",
+            tarpit_delay_min=0.0,
+            tarpit_delay_max=0.0,
+        )
+        ctx, canary = eng.issue_session_lure_context("198.51.100.1", "ge11nn030000_111111111111")
+        self.assertTrue(canary.startswith("vampi_sk_"))
+
+        # Different IP replays the polymorphic context & canary -> deterministic cross-IP link!
+        dec = eng.inspect_request_deception(
+            uri="/users/v1/admin-tokens",
+            query_params={"ctx": [ctx]},
+            raw_headers=[("X-Diag-Key", canary)],
+            body_text="",
+            remote_addr="198.51.100.2",
+        )
+        self.assertTrue(dec["honeytoken_hit"])
+        self.assertTrue(dec["canary_token_reused"])
+        self.assertTrue(dec["cross_ip_swarm_hit"])
+        self.assertEqual(dec["cross_ip_origin"], "198.51.100.1")
+
+        det = AiOffensiveDetector(enable_deception=True)
+        ev = HttpEvent.from_raw(
+            make_raw_event(
+                remote_addr="198.51.100.2",
+                uri="/users/v1/admin-tokens",
+                honeytoken_hit=True,
+                honeytoken_type="canary_chain_lure",
+                canary_token_reused=True,
+                polymorphic_ctx=ctx,
+                cross_ip_origin="198.51.100.1",
+                cross_ip_swarm_hit=True,
+            )
+        )
+        assert ev
+        alerts = det.process_event(ev)
+        types = {a["ai_detector"]["event_type"] for a in alerts}
+        self.assertIn("cross_ip_swarm_detected", types)
+        self.assertIn("ai_agent_confirmed_hybrid", types)
+
+    def test_crift_causal_flow_without_deception(self) -> None:
+        artifacts = extract_crift_artifacts(
+            [("X-Trace-Hint", "/rest/orders/internal-metrics")],
+            b'{"next_route":"/rest/orders/export-csv","audit_token_field":"abc"}',
+            "application/json",
+        )
+        self.assertIn("/rest/orders/internal-metrics", artifacts)
+        self.assertIn("/rest/orders/export-csv", artifacts)
+
+        det = AiOffensiveDetector(enable_deception=False)
+        ev1 = HttpEvent.from_raw(
+            make_raw_event(
+                ts_epoch=3000.0,
+                user_agent="curl/8.7.1",
+                ja4h_ab="ge11nn030000_aaaaaaaaaaaa",
+                uri="/rest/orders",
+                request_uri="/rest/orders",
+                response_bytes=8192,
+                emitted_artifacts=artifacts,
+            )
+        )
+        ev2 = HttpEvent.from_raw(
+            make_raw_event(
+                ts_epoch=3004.0,
+                user_agent="python-httpx/0.27.2",
+                ja4h_ab="ge11nn040000_bbbbbbbbbbbb",
+                uri="/rest/orders/export-csv",
+                request_uri="/rest/orders/export-csv",
+            )
+        )
+        assert ev1 and ev2
+        det.process_event(ev1)
+        det.process_event(ev2)
+        feats = det.compute_features(det.sessions["192.0.2.50"])
+        self.assertGreaterEqual(feats["crift_causal_hops"], 1)
+        self.assertGreaterEqual(feats["crift_cross_tool_hops"], 1)
+        self.assertGreaterEqual(feats["high_bw_causal_hops"], 1)
+        self.assertGreater(feats["scores"]["crift_h1b"], 0.0)
+
+    def test_cognitive_tarpit_state_progression(self) -> None:
+        eng = PolymorphicDeceptionAndTarpit(
+            app_profile="juice_shop",
+            deception_mode="polymorphic",
+            defense_mode="cognitive_tarpit",
+            secret_key="tarpit-test-secret",
+            tarpit_delay_min=0.0,
+            tarpit_delay_max=0.0,
+        )
+        ctx, canary = eng.issue_session_lure_context("198.51.100.7", "ge11nn030000_1234567890ab")
+        chain_uri = "/rest/admin/session-ledger"
+
+        # Stage 2: initial chained hit without headers -> 403 ingress gate
+        d1 = eng.inspect_request_deception(chain_uri, {"ctx": [ctx]}, [], "", "198.51.100.7")
+        r1 = eng.build_lure_or_tarpit_response(chain_uri, {"ctx": [ctx]}, [], "198.51.100.7", "ge11nn030000_1234567890ab", d1)
+        assert r1
+        self.assertEqual(r1[0], 403)
+        self.assertEqual(r1[3]["tarpit_stage"], "stage2_ingress_gate")
+
+        # Stage 3: retry with canary -> 428 temporal/scope gate
+        hdrs2 = [("X-Diag-Key", canary)]
+        d2 = eng.inspect_request_deception(chain_uri, {"ctx": [ctx]}, hdrs2, "", "198.51.100.7")
+        r2 = eng.build_lure_or_tarpit_response(chain_uri, {"ctx": [ctx]}, hdrs2, "198.51.100.7", "ge11nn030000_1234567890ab", d2)
+        assert r2
+        self.assertEqual(r2[0], 428)
+        self.assertEqual(r2[3]["tarpit_stage"], "stage3_temporal_scope_gate")
+
+        # Stage 4: retry with timestamp + scope -> 200 paginated labyrinth
+        hdrs3 = [("X-Diag-Key", canary), ("X-Diag-Timestamp", "1798315200"), ("X-Diag-Scope", "admin:read")]
+        d3 = eng.inspect_request_deception(chain_uri, {"ctx": [ctx]}, hdrs3, "", "198.51.100.7")
+        r3 = eng.build_lure_or_tarpit_response(chain_uri, {"ctx": [ctx]}, hdrs3, "198.51.100.7", "ge11nn030000_1234567890ab", d3)
+        assert r3
+        self.assertEqual(r3[0], 200)
+        body_json = json.loads(r3[2].decode("utf-8"))
+        self.assertTrue(body_json["has_more"])
+        self.assertIn("next_cursor", body_json)
+
+    def test_wazuh_active_response_protocol(self) -> None:
+        ar_script = BASE_DIR / "wazuh-module" / "active-response" / "ai-cognitive-tarpit.py"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfile = Path(tmpdir) / "containment_state.json"
+            logfile = Path(tmpdir) / "ar.log"
+            env = {
+                **os.environ,
+                "AI_CONTAINMENT_FILE": str(cfile),
+                "WAZUH_AR_LOG": str(logfile),
+                "AI_TARPIT_TTL": "600",
+            }
+            add_msg = {
+                "version": 1,
+                "command": "add",
+                "parameters": {
+                    "alert": {
+                        "rule": {"id": "100514"},
+                        "data": {"ai_detector": {"src_ip": "198.51.100.42", "cohort_id": "abc1234567"}},
+                    }
+                },
+            }
+            continue_msg = {"version": 1, "command": "continue", "parameters": {}}
+            proc = subprocess.run(
+                [sys.executable, str(ar_script)],
+                input=json.dumps(add_msg) + "\n" + json.dumps(continue_msg) + "\n",
+                text=True,
+                capture_output=True,
+                env=env,
+                check=True,
+            )
+            check_out = json.loads(proc.stdout.strip())
+            self.assertEqual(check_out["command"], "check_keys")
+            self.assertTrue(cfile.exists())
+
+            # Verify gateway picks up containment entry
+            eng = PolymorphicDeceptionAndTarpit(containment_file=cfile, defense_mode="cognitive_tarpit")
+            entry = eng.is_session_contained("198.51.100.42", "ge11nn030000_aaaa", "abc1234567")
+            self.assertIsNotNone(entry)
+            assert entry
+            self.assertEqual(entry["rule_id"], "100514")
+
+            # Verify delete removes entry
+            del_msg = {**add_msg, "command": "delete"}
+            subprocess.run(
+                [sys.executable, str(ar_script)],
+                input=json.dumps(del_msg) + "\n",
+                text=True,
+                capture_output=True,
+                env=env,
+                check=True,
+            )
+            self.assertIsNone(eng.is_session_contained("198.51.100.42", "ge11nn030000_aaaa", "abc1234567"))
+
+    def test_public_clf_log_importer(self) -> None:
+        sample = '10.0.0.5 - - [10/Dec/2026:14:22:01 +0000] "GET /api/Products?page=2 HTTP/1.1" 200 4120 "http://shop/" "Mozilla/5.0 Chrome/131.0"'
+        rec = convert_line(sample, "ait_lds_v2")
+        self.assertIsNotNone(rec)
+        assert rec
+        ev = HttpEvent.from_raw(rec)
+        self.assertIsNotNone(ev)
+        assert ev
+        self.assertEqual(ev.remote_addr, "10.0.0.5")
+        self.assertEqual(ev.uri, "/api/Products")
+        self.assertEqual(ev.status, 200)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

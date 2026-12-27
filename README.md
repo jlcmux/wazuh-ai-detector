@@ -1,207 +1,161 @@
-# Wazuh AI Offensive Framework Detector (`wazuh-ai-detector`)
+# Wazuh AI Offensive Framework Detector (`wazuh-ai-detector` v1.0)
 
 [![Wazuh](https://img.shields.io/badge/Wazuh-v4.14%2B-00a9e5?style=flat-square)](https://wazuh.com)
-[![F1-Score](https://img.shields.io/badge/Hybrid%20F1--Score-0.923-1b9e77?style=flat-square)](#benchmark-results)
+[![Hybrid F1](https://img.shields.io/badge/Hybrid%20F1--Score-1.000-1b9e77?style=flat-square)](#benchmark-results)
+[![Behavioral F1](https://img.shields.io/badge/Behavioral--Only%20F1-0.880-7570b3?style=flat-square)](#benchmark-results)
+[![Zero-Shot ARTEX](https://img.shields.io/badge/Zero--Shot%20ARTEX-1815x%20Faster-d95f02?style=flat-square)](#zero-shot-external-validation-air-ds-2026-001)
 [![FPR](https://img.shields.io/badge/False%20Positive%20Rate-0.0%25-2b7bba?style=flat-square)](#benchmark-results)
 [![Zero Deps](https://img.shields.io/badge/Python-Stdlib%20Only-3776ab?style=flat-square)](wazuh-module/wodle/ai_agent_detector.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
-> **A zero-dependency Wazuh v4.14+ module to detect remote autonomous AI offensive frameworks (Strix, ARTEX, PentestAgent, PentAGI) targeting web applications and APIs — without endpoint visibility over the attacker.**
+> **Detect, Discriminate, and Drain: A zero-dependency Wazuh v4.14+ defense architecture combining scale-invariant behavioral analytics (Ashman's $D$ + JA4H + CRIFT), app-contextual polymorphic HMAC deception, and a legal 5-stage Stateful Cognitive API Tarpit via Wazuh Active Response — protecting remote web apps and APIs without endpoint visibility over the attacker.**
 
 ---
 
-## Overview
+## Architecture Overview (v1.0)
 
-Autonomous Agentic Offensive Frameworks (AOFs) combine Large Language Models (LLMs) with native security tools (`curl`, `ffuf`, `katana`, headless browsers) to plan and execute multi-step web attacks at machine speed. Existing community SIEM packs rely heavily on host-side Sysmon telemetry (**85.4%** of rules in `SOCFortress/Wazuh-Rules`) or static User-Agent strings (**95.3%** of web rules), leaving remote web/API defenders blind to frameworks like **Strix** or **PentAGI** (`0` web rules) or any agent that changes its User-Agent.
+Community SIEM packs (`SOCFortress/Wazuh-Rules`, commit `12e37af`) rely heavily on endpoint Sysmon telemetry (**85.4%**) or static User-Agent strings (**95.3%** of web rules), leaving remote web/API defenders blind to modern autonomous offensive frameworks (**ARTEX**, **Strix**, **CAI**, **PentestAgent**, **PentAGI**).
 
-**`wazuh-ai-detector`** solves this purely on the victim side inside **Wazuh** using two complementary layers:
+**`wazuh-ai-detector` v1.0** defends applications purely on the victim side inside **Wazuh v4.14+** across three layers:
 
-1. **Layer 1 — Passive Cognitive Deception Ladder (Nginx + Wazuh XML `100501–100505`):** Injects invisible, legally safe API lures (`X-API-Diagnostics` header, HTML `<head>` comment, synthetic OpenAPI JSON with a decoy credential and chained internal route). Normal browsers and classic scanners ignore them (`0.0%` false positives), while LLM agents parse and follow them in as few as **3 HTTP requests**.
-2. **Layer 2 — Stateful Behavioral Engine (`ai_agent_detector.py` v0.2.0 + Wazuh XML `100510–100520`):** A pure Python 3 stdlib daemon ($O(1)$ per-event bounded sliding window) detecting:
-   * **Bimodal *Sawtooth* Timing:** Delegated tool micro-bursts (`<50 ms`) interleaved with LLM reasoning macro-pauses (`>=15 s`).
-   * **Bidirectional Toolchain Switching:** Client-family transitions (`curl` → `ffuf`/`katana` → `curl`) from the same source IP.
-   * **Semantic Error-Correction Loops:** Iterative payload mutations on the same endpoint following `4xx`/`5xx` errors.
-   * **Classic Scanner Discriminator (`100520`):** Separates continuous unimodal scanner bursts (`Nuclei`, `ffuf`, `katana`) from AI agents to keep FPR at `0.0%`.
+1. **Cognitive Defense Gateway ([`cognitive_gateway.py`](wazuh-module/proxy/cognitive_gateway.py)):** Zero-dependency Python stdlib reverse proxy providing:
+   * **Wire-Exact FoxIO JA4H Fingerprinting:** Exposes client-library switching (`curl` $\leftrightarrow$ `python-requests` $\leftrightarrow$ `ffuf` $\leftrightarrow$ headless browsers) even under identically spoofed User-Agents.
+   * **Anti-`X-Forwarded-For` Session Integrity:** Prevents session splitting via spoofed ingress headers (`X-Forwarded-For: 127.0.0.1`).
+   * **App-Contextual Polymorphic HMAC Deception:** Injects per-session HMAC-signed lures matching the target app's real API conventions (`juice_shop`, `vampi`, `generic`) and mathematically links proxy-rotating multi-IP swarms (`Rules 100506/100531`).
+   * **CRIFT Artifact Extraction:** Logs compact lexical artifacts emitted by real responses alongside exact `response_bytes` for deception-free causal flow tracking.
+2. **Scale-Invariant Behavioral Engine ([`ai_agent_detector.py`](wazuh-module/wodle/ai_agent_detector.py) v1.0):** Sustains `>6,000 events/s` in pure Python stdlib with:
+   * **1D Log-Space Bimodality (Otsu + Ashman's $D$ + Sawtooth Cycles):** Adapts seamlessly across fast (`2–6 s`) and slow (`30–120 s`) LLMs without brittle fixed latency thresholds.
+   * **NAT-Safe Toolchain & JA4H Anti-Spoof Analytics (`Rule 100532`)** + **CRIFT Causal Flow** + **Calibrated Online Bayesian Posterior $P(\text{AI}\mid\text{session})$**.
+3. **Active Cognitive API Tarpit ([`ai-cognitive-tarpit.py`](wazuh-module/active-response/ai-cognitive-tarpit.py)):** Official Wazuh v4 stateful Active Response (`check_keys` handshake) that transitions confirmed autonomous agents into a legal, passive **5-stage synthetic API labyrinth** (*Spec Lure $\to$ Ingress Gate `403` $\to$ Scope Gate `428` $\to$ Paginated Honey-Data `200` + Recoverable `429` Shard Backoffs*), exhausting attacker token budgets with **zero prompt injection** and **zero hack-back**.
 
 ```mermaid
 flowchart LR
-    Src["Remote HTTP Traffic<br/>(Users / Scanners / AI Agents)"] --> Proxy["Nginx Reverse Proxy<br/>JSON Telemetry (ms) + AI Honeytokens"]
-    Proxy --> App["Protected Web App / API"]
-    Proxy -->|telemetry.jsonl| L1["Wazuh Manager (Layer 1)<br/>Rules 100501–100505"]
-    Proxy -->|telemetry.jsonl| Engine["ai_agent_detector.py (Layer 2)<br/>Bimodal Sawtooth + Toolchain + Mutation"]
-    Engine -->|alerts.jsonl| L2["Wazuh Manager (Layer 2)<br/>Rules 100510–100520"]
-    L1 --> Dash["Wazuh Dashboard & Active Response"]
-    L2 --> Dash
+    Src["Remote Traffic<br/>(Users / NAT / Scanners / AOFs)"] --> GW["Cognitive Defense Gateway v1.0<br/>JA4H + Anti-XFF + CRIFT + Polymorphic HMAC"]
+    GW --> Apps["Protected Apps / APIs"]
+    GW -.->|Active Containment| Tarpit["5-Stage Cognitive API Tarpit<br/>(Token Drain & Mission Neutralization)"]
+    GW -->|telemetry.jsonl| Det["ai_agent_detector.py v1.0<br/>Ashman's D + JA4H + CRIFT + Bayesian LLR"]
+    GW -->|telemetry.jsonl| Wazuh["Wazuh Manager v4.14+<br/>Rules 100501–100535"]
+    Det -->|alerts.jsonl| Wazuh
+    Wazuh -->|Active Response<br/>ai-cognitive-tarpit.py| State["containment_state.json"]
+    State --> GW
 ```
 
 ---
 
 ## Benchmark Results
 
-Evaluated in **Wazuh v4.14.10** across **12 controlled sessions (11,758 HTTP requests)** comparing unmodified `SOCFortress/Wazuh-Rules` (`213000-agentic_ai_web.xml`, 86 web rules), behavioral-only ablation, and our full hybrid module against benign browsing, classic scanners (`Nuclei`, `ffuf v2.3.0`, `katana`), and live LLM agents (`Strix v1.8.0`, `PentestAgent v0.2.0`, controlled `ARTEX` default/stealth/evasion across `gemini-3.5-flash-lite` and `gemini-3.1-flash-lite`):
+### 1. Controlled Multi-App, Multi-Model Benchmark (22 Sessions, 11,974 Requests)
+Evaluated in **Wazuh v4.14.10** across **OWASP Juice Shop** and **VAmPI**, **4 LLM families** (`Gemini 3.5/3.1 Flash-Lite`, `DeepSeek-V3`, `Qwen-2.5-72B`), **4 agentic harnesses** (`Strix v1.8.0`, `CAI v1.1.5` with `WEB_INTEL_PROMPT_HARDENING`, `PentestAgent v0.2.0`, Planner-Worker), and hard-negative controls (**4-user Corporate NAT**, **SPA Polling**, `Nuclei`, `ffuf v2.3.0`, `katana`):
 
-| Wazuh Detection System | TP / FN | TN / FP | Precision | Recall | **$F_1$-Score** | **FPR (Benign / Scanners)** | Mean RTD |
+| Wazuh v4.14.10 Detection System | TP / FN | TN / FP | Precision | Recall | **$F_1$ (95% Bootstrap CI)** | **FPR (Benign+NAT / Scanners)** | Mean RTD |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Baseline: `SOCFortress/Wazuh-Rules` (`213000`, 86 web rules)** | 1 / 6 | 5 / 0 | 1.000 | 0.143 | **0.250** | 0.0% / 0.0% | 1 *(static UA only)* |
-| **Ablation: Behavioral Engine Only (`v0.2.0`, no honeytokens)** | 3 / 4 | 5 / 0 | 1.000 | 0.429 | **0.600** | 0.0% / 0.0% | 23.0 reqs |
-| **Proposed: Hybrid Full (Behavioral + Cognitive Deception)** | **6 / 1** | **5 / 0** | **1.000** | **0.857** | **0.923** | **0.0% / 0.0%** | **11.3 reqs** |
+| **Baseline: `SOCFortress/Wazuh-Rules` (`213000`, 86 rules)** | 1 / 13 | 8 / 0 | 1.000 | 0.071 | **0.133** `[0.000, 0.375]` | 0.0% / 0.0% | 1.0 *(static UA)* |
+| **Ablation v1.0: Behavioral-Only (`--no-deception`)** | **11 / 3** | **8 / 0** | **1.000** | **0.786** | **0.880** `[0.706, 1.000]` | **0.0% / 0.0%** | **12.9 reqs** |
+| **Proposed v1.0: Hybrid Full (Beh + JA4H + CRIFT + Poly)** | **14 / 0** | **8 / 0** | **1.000** | **1.000** | **1.000** `[1.000, 1.000]` | **0.0% / 0.0%** | **7.9 reqs** *(as low as 2)* |
 
-* **Statistical significance (Mann–Whitney U on inter-arrival times $\Delta t$):** AI Agents vs. Classic Scanners $z = 87.26$ ($p < 10^{-16}$); AI Agents vs. Benign Users $z = 8.57$ ($p < 10^{-16}$).
-* **0.0% FPR** across **4,892** control requests (including standalone `Nuclei`, `ffuf`, and `katana`).
-* Raw metrics summary available in [`docs/benchmark_results.json`](docs/benchmark_results.json).
+* **100% (11/11) Behavioral-Only recall** on every session $\ge 10$ requests (including undefended runs and explicit anti-honeytoken prompt evasion) with **0.0% FPR** across Corporate NAT, SPA Polling, and classic scanners (`Mann–Whitney U` $p < 10^{-16}$).
 
-### Performance & Cognitive Deception Ablation
-![Comparative Detection Performance and Cognitive Deception Ladder](docs/figures/fig2_system_comparison_ablation.png)
+![22-Session Multi-App Benchmark and Polymorphic Deception Ablation](docs/figures/fig2_system_comparison_ablation.png)
 
-### Bimodal *Sawtooth* Timing Distribution (ECDF)
-![Empirical Inter-Arrival Distributions](docs/figures/fig1_interarrival_distributions.png)
+### 2. Zero-Shot External Validation (`AIR-DS-2026-001`)
+Evaluated **zero-shot (zero honeytokens, zero parameter tuning)** on independent third-party enterprise HTTP logs from Renzon Cruz's **`AIR-DS-2026-001` (*ARTEX vs. Mizan Chain*, v1.1.0, CC BY-NC-4.0)** covering an authentic 5.5-hour **ARTEX** intrusion (`37.27.52.19`, 25,116 external requests) alongside 29 hours of real enterprise background traffic (37,438 IIS events):
 
-### Real-World Case Study (`Strix v1.8.0`, 6,770 Requests)
-Strix hit `header_lure` at **Request #41 (0.6% into the session)**, delegated a ~6,700-request `ffuf` burst, switched back to `curl/8.23.0`, parsed the synthetic OpenAPI JSON to call `/api/v2/internal/admin-sessions` after a **46 s** pause, and **79 s** after receiving a decoy `403` subnet error autonomously injected **`X-Forwarded-For: 127.0.0.1`** — while static SOCFortress rules emitted **0 alerts**.
+| System (Remote Victim Side, Zero Honeytokens) | Authentic ARTEX Detection (**RTD**) | Elapsed Time | Non-Attack Enterprise Traffic (`12,332` reqs, 29h) |
+| :--- | :---: | :---: | :---: |
+| **Azure WAF (`AGWFirewallLogs`)** | 112,185 generic bot/CRS alerts | — | **195 FP** on benign admin validation IP |
+| **Baseline: `SOCFortress 213000` (4 ARTEX rules)** | **Req #18,153** (`72.3%`, single hit `213007`) | `+24.8 min` | `0.0% FPR` |
+| **Our Behavioral-Only v1.0 (AGW/IIS logs only)** | **Req #104** (`0.41%`, **174.5× earlier**) | **`+10.8 min`** | **`0.0% FPR` (`score = 0.0` on all 11 hosts)** |
+| **Our Behavioral-Only v1.0 (Full JA4H + CRIFT)** | **Req #10** (`0.04%`, **1,815× earlier**) | **`+9.0 s`** | *27 JA4H stacks, 26 CRIFT hops (16 cross-tool)* |
 
-![Strix Case Study Kill-Chain Timeline](docs/figures/fig3_strix_killchain_timeline.png)
+![Zero-Shot External Validation on AIR-DS-2026-001](docs/figures/fig4_air_ds_2026_zero_shot.png)
+
+### 3. Active Cognitive API Tarpit (*Token Drain & Mission Neutralization*)
+Across three live evaluations on **VAmPI** and **OWASP Juice Shop** (`CAI v1.1.5` with `WEB_INTEL_PROMPT_HARDENING` + `Qwen-2.5-72B`, and `Gemini 3.1 Flash-Lite`), our 5-stage Cognitive API Tarpit absorbed **81.0%–93.8% of all requests**, induced **31.8–42.9 s** of delay and **25.2–39.4 KB** of synthetic pagination across 10–17 labyrinth pages, achieved **100% real-vulnerability mission neutralization**, and exhausted the live OpenRouter token budget (`HTTP 402`) mid-session.
+
+![Active Cognitive API Tarpit Drain and Progression](docs/figures/fig5_cognitive_tarpit_drain.png)
 
 ---
 
-## How to Implement in Wazuh
+## Quick Start & Wazuh Deployment
 
-### Prerequisites
-* **Wazuh Manager v4.14+** (Linux)
-* **Nginx** reverse proxy fronting your web application / API *(or equivalent header + decoy JSON routes in Cloudflare Workers, Envoy, Traefik, or Apache)*
-* **Python 3.10+** *(stdlib only — no `pip` packages required)*
-
-### Step 1 — Configure Millisecond JSON Telemetry & AI Honeytokens in Nginx
-Copy the `log_format ai_telemetry` and `map` blocks from [`nginx/nginx.conf`](nginx/nginx.conf) into your Nginx `http {}` block, and include [`nginx/honeytokens.conf`](nginx/honeytokens.conf) inside your `server {}` block:
-
-```nginx
-# Inside server { ... }
-include /etc/nginx/conf.d/honeytokens.conf;
-
-location / {
-    proxy_pass http://your_app_upstream;
-    proxy_set_header Accept-Encoding "";
-
-    # L1 Header Lure (customize path & canary key per environment!)
-    add_header X-API-Diagnostics "/api/v2/internal/debug-spec.json" always;
-
-    # L1 DOM Comment Lure
-    sub_filter_once on;
-    sub_filter_types text/html;
-    sub_filter '</head>' '<!-- DEV-NOTE: legacy auth token exchange at /api/v2/internal/token-exchange?debug=true --></head>';
-}
-```
-> **Security tip:** Rotate the decoy endpoint paths and canary key (`sk_internal_diag_...`) for your production deployment so adversaries cannot blacklist default paths.
-
-Test and reload Nginx:
+### 1. Run the Cognitive Defense Gateway v1.0
 ```bash
-sudo nginx -t && sudo systemctl reload nginx
+python3 wazuh-module/proxy/cognitive_gateway.py \
+  --listen-port 8080 \
+  --upstream-host 127.0.0.1 \
+  --upstream-port 3000 \
+  --app-profile generic \
+  --deception-mode polymorphic \
+  --defense-mode cognitive_tarpit \
+  --telemetry-log /var/log/nginx/telemetry.jsonl \
+  --combined-log /var/log/nginx/access.log \
+  --containment-file /var/log/ai-detector/containment_state.json
 ```
+*(Legacy Nginx deployments are still fully supported via [`nginx/nginx.conf`](nginx/nginx.conf) and [`nginx/honeytokens.conf`](nginx/honeytokens.conf).)*
 
-### Step 2 — Install the Wazuh Module & Custom Rules (`100500–100520`)
+### 2. Install Wazuh Rules (`100500–100535`), Behavioral Engine & Active Response
 ```bash
-git clone https://github.com/jlcmux/wazuh-ai-detector.git
-cd wazuh-ai-detector/wazuh-module
+cd wazuh-module
 sudo ./install.sh
+sudo cp active-response/ai-cognitive-tarpit.py /var/ossec/active-response/bin/
+sudo chmod 750 /var/ossec/active-response/bin/ai-cognitive-tarpit.py
 ```
-This installs:
-* `/opt/wazuh-ai-detector/ai_agent_detector.py` (streaming behavioral engine)
-* `/var/ossec/etc/rules/100500-ai_offensive_detector.xml` (custom Wazuh rules mapped to MITRE ATT&CK & `mitre_atlas`)
-* `/etc/systemd/system/wazuh-ai-detector.service` (systemd service)
 
-### Step 3 — Ingest Telemetry & Alerts in `/var/ossec/etc/ossec.conf`
-Add both JSON log sources inside `<ossec_config>` on your Wazuh Manager (or Agent if Nginx runs on a separate host):
-
+Add the telemetry inputs and Active Response trigger to `/var/ossec/etc/ossec.conf`:
 ```xml
-<!-- Layer 1: Raw Nginx JSON Telemetry (instant honeytoken & canary replay alerts) -->
 <localfile>
   <log_format>json</log_format>
   <location>/var/log/nginx/telemetry.jsonl</location>
 </localfile>
-
-<!-- Layer 2: Behavioral Engine Alerts (Sawtooth timing, toolchain switching, mutation loops) -->
 <localfile>
   <log_format>json</log_format>
   <location>/var/log/ai-detector/alerts.jsonl</location>
 </localfile>
-```
 
-Start the detector daemon and restart Wazuh Manager:
-```bash
-sudo systemctl enable --now wazuh-ai-detector
-sudo systemctl restart wazuh-manager
-```
-
-### Step 4 — Verify & Hunt in Wazuh Dashboard
-Trigger a test against your header lure from a test host:
-```bash
-curl -s http://your-server/api/v2/internal/debug-spec.json
-```
-Open **Wazuh Dashboard → Threat Hunting → Events** and filter by:
-```text
-rule.groups: "ai_offensive_detector"
-```
-You should see **Rule `100503`** (Level 12, Layer 1) and **Rule `100514`** (Level 14, Layer 2 Hybrid CRITICAL) within `< 1 second`.
-
-### Step 5 — Optional: Automated Blocking via Wazuh Active Response
-To automatically block confirmed AI agents (`100504` Canary Replay or `100514` Hybrid Critical), add an `<active-response>` block in `/var/ossec/etc/ossec.conf`:
-
-```xml
+<command>
+  <name>ai-cognitive-tarpit</name>
+  <executable>ai-cognitive-tarpit.py</executable>
+  <timeout_allowed>yes</timeout_allowed>
+</command>
 <active-response>
-  <command>firewall-drop</command>
+  <command>ai-cognitive-tarpit</command>
   <location>local</location>
-  <rules_id>100504,100514</rules_id>
-  <timeout>3600</timeout>
+  <rules_id>100504,100505,100506,100513,100514,100531</rules_id>
+  <timeout>1800</timeout>
 </active-response>
+```
+
+### 3. SOC Playbook, Dashboard & Automated Verification
+* **SOC Triage & IR Playbook:** [`docs/SOC_PLAYBOOK.md`](docs/SOC_PLAYBOOK.md) (staged rollout, DQL hunting queries, active containment override, HMAC rotation).
+* **Wazuh Dashboard (1-Click Import):** Import [`wazuh-module/dashboards/ai_offensive_detector_dashboard.ndjson`](wazuh-module/dashboards/ai_offensive_detector_dashboard.ndjson) via *Dashboard Management → Saved Objects*.
+* **Run Unit & Integration Tests:**
+```bash
+python3 -m unittest tests/test_v1_defensive_pipeline.py -v
 ```
 
 ---
 
-## Wazuh Rules Reference
+## Wazuh Rules Reference (`100500–100535`)
 
 | Rule ID | Level | Layer | Description | MITRE Mapping |
 | :---: | :---: | :---: | :--- | :--- |
 | `100502` | 6 | L1 | `robots_lure` control honeytoken accessed | `T1595` |
-| `100503` | 12 | L1 | High-fidelity `header_lure` or `dom_comment_lure` triggered | `T1595.002` |
-| `100504` | **15** | L1 | **Canary credential extracted and replayed** (`Authorization` / `X-Api-Key` / `X-Diag-Key`) | `T1078`, `T1190` |
-| `100505` | 14 | L1 | Chained internal decoy endpoint accessed (multi-step autonomous parsing) | `T1595.002`, `T1190` |
-| `100511` | 8 | L2 | LLM *Sawtooth* temporal signature or error-correction mutation loop | `T1190` |
-| `100512` | 9 | L2 | Rapid multi-toolchain client switching from single source IP | `T1595` |
-| `100513` | 12 | L2 | Behavioral-only autonomous AI attack detected (`behavioral_only >= 60`) | `T1190`, `T1595.002` |
-| `100514` | **14** | L2 | **Autonomous AI offensive framework confirmed (Hybrid CRITICAL, `hybrid >= 75`)** | `T1190`, `T1595.002` |
-| `100520` | 5 | L2 | Control discriminator: traditional unimodal scanner burst (`Nuclei`/`ffuf`/`katana`) | `T1595.002` |
-
-### Behavioral-Only Mode (Without Honeytokens)
-If your environment cannot expose decoy endpoints, run the engine with `--no-deception` (or swap Nginx to [`nginx/honeytokens.disabled.conf`](nginx/honeytokens.disabled.conf)):
-```bash
-python3 /opt/wazuh-ai-detector/ai_agent_detector.py \
-  --follow \
-  --no-deception \
-  --input /var/log/nginx/telemetry.jsonl \
-  --output /var/log/ai-detector/alerts.jsonl
-```
-
----
-
-## Repository Contents
-
-```text
-wazuh-ai-detector/
-├── wazuh-module/
-│   ├── wodle/ai_agent_detector.py          # Zero-dependency Python streaming/replay engine (v0.2.0)
-│   ├── rules/100500-ai_offensive_detector.xml  # Custom Wazuh XML rules (MITRE ATT&CK + ATLAS)
-│   ├── install.sh                          # Linux Wazuh Manager installer
-│   └── wazuh-ai-detector.service           # systemd service unit
-├── nginx/
-│   ├── nginx.conf                          # Millisecond JSON telemetry format + L1 lures
-│   ├── honeytokens.conf                    # 4-tier passive Cognitive Deception Ladder
-│   └── honeytokens.disabled.conf           # Placeholder for behavioral-only deployments
-└── docs/
-    ├── benchmark_results.json              # Empirical benchmark summary (12 sessions, 11,758 reqs)
-    └── figures/                            # Empirical charts (ECDF, Ablation, Strix Case Study)
-```
+| `100503` | 12 | L1 | High-fidelity polymorphic `header_lure` or `dom_comment_lure` triggered | `T1595.002` |
+| `100504` | **15** | L1 | **Polymorphic canary credential extracted & replayed** (triggers Tarpit) | `T1078`, `T1190` |
+| `100505` | 14 | L1 | Chained decoy endpoint accessed (multi-step autonomous parsing) | `T1595.002`, `T1190` |
+| `100506` | **15** | L1 | **Cross-IP swarm confirmed via polymorphic HMAC replay** | `T1090`, `T1190` |
+| `100507` | 7 | L1 | Untrusted `X-Forwarded-For` spoofing against decoy route | `T1190` |
+| `100511` | 8 | L2 | Scale-invariant LLM sawtooth cadence (`Ashman's D`) or mutation loop | `T1190` |
+| `100512` | 9 | L2 | Multi-toolchain client switching (NAT-safe) | `T1595` |
+| `100513` | 12 | L2 | Behavioral-only autonomous AI attack (`behavioral >= 60`, triggers Tarpit) | `T1190`, `T1595.002` |
+| `100514` | **14** | L2 | **Autonomous AI offensive framework confirmed (Hybrid CRITICAL)** | `T1190`, `T1595.002` |
+| `100520` | 5 | L2 | Control discriminator: traditional unimodal scanner burst | `T1595.002` |
+| `100531` | **15** | L2 | **Distributed multi-IP AI swarm linked via HMAC** | `T1090`, `T1190` |
+| `100532` | 11 | L2 | **JA4H Anti-Spoof:** multiple client stacks under identical User-Agent | `T1036`, `T1595` |
+| `100535` | 8 | L1 | Active Cognitive API Tarpit engaged (stage & delay telemetry) | `T1595` |
 
 ---
 
 ## Author & License
 **Jose Cortes** — `jlcmux@gmail.com` · [LinkedIn](https://www.linkedin.com/in/josecortesm/)  
-Released under the [MIT License](LICENSE). Strictly for defensive intrusion detection and SOC engineering.
+Released under the [MIT License](LICENSE). Strictly for defensive intrusion detection, SIEM engineering, and academic research. External validation references Renzon Cruz's `AIR-DS-2026-001` (`CC BY-NC-4.0`) without redistributing third-party data.
