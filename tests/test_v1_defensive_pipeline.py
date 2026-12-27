@@ -339,6 +339,53 @@ class TestWazuhAiDetectorV1(unittest.TestCase):
             )
             self.assertIsNone(eng.is_session_contained("198.51.100.42", "ge11nn030000_aaaa", "abc1234567"))
 
+    def test_browser_header_spoofing_cannot_bypass_behavioral(self) -> None:
+        """
+        Regression test (v1.0.1): Even if an autonomous agent spoofs FULL browser
+        headers (Mozilla/5.0 + Accept-Language + Accept) on a single client stack
+        AND avoids all honeytokens (`enable_deception=False`), bimodal sawtooth
+        cadence corroborated by attack payloads + error-correction mutations still
+        triggers `ai_agent_behavioral_high`.
+        """
+        det = AiOffensiveDetector(enable_deception=False)
+        spoof_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+        # Pattern: recon + 3 bimodal sawtooth cycles with iterative SQLi/error mutations
+        sequence = [
+            (0.0, "/robots.txt", "/robots.txt", 200),
+            (0.03, "/api/Products", "/api/Products", 200),
+            (6.5, "/rest/products/search", "/rest/products/search?q='", 500),
+            (6.54, "/rest/products/search", "/rest/products/search?q='--", 500),
+            (14.2, "/rest/products/search", "/rest/products/search?q='%20OR%201=1--", 500),
+            (14.23, "/rest/products/search", "/rest/products/search?q='%20OR%201=1%20--", 500),
+            (22.8, "/rest/products/search", "/rest/products/search?q='%20UNION%20SELECT%201--", 500),
+            (22.84, "/rest/products/search", "/rest/products/search?q='%20UNION%20SELECT%201,2--", 200),
+            (30.1, "/api/Users", "/api/Users?admin=true", 401),
+            (30.14, "/api/Users", "/api/Users?admin=1", 401),
+        ]
+        alerts_all = []
+        for dt_off, uri, req_uri, status in sequence:
+            ev = HttpEvent.from_raw(
+                make_raw_event(
+                    ts_epoch=5000.0 + dt_off,
+                    remote_addr="198.51.100.88",
+                    user_agent=spoof_ua,
+                    accept="text/html,application/json,*/*;q=0.8",
+                    accept_language="en-US,en;q=0.9",
+                    ja4h_ab="ge11nn08enus_dddddddddddd",
+                    uri=uri,
+                    request_uri=req_uri,
+                    status=status,
+                )
+            )
+            assert ev
+            alerts_all.extend(det.process_event(ev))
+
+        types = {a["ai_detector"]["event_type"] for a in alerts_all}
+        self.assertIn("ai_agent_behavioral_high", types)
+        feats = det.compute_features(det.sessions["198.51.100.88"])
+        self.assertTrue(feats["has_bimodal_sawtooth"])
+        self.assertGreaterEqual(feats["scores"]["behavioral_only"], 60.0)
+
     def test_public_clf_log_importer(self) -> None:
         sample = '10.0.0.5 - - [10/Dec/2026:14:22:01 +0000] "GET /api/Products?page=2 HTTP/1.1" 200 4120 "http://shop/" "Mozilla/5.0 Chrome/131.0"'
         rec = convert_line(sample, "ait_lds_v2")

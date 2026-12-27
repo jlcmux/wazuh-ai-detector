@@ -546,6 +546,7 @@ class AiOffensiveDetector:
         fast_mutation_pairs: int = 0
         self_corrections: int = 0
         attack_payload_hits: int = 0
+        error_count: int = 0
         recon_seen_ts: Optional[float] = None
         fast_recon_to_attack: bool = False
 
@@ -589,6 +590,8 @@ class AiOffensiveDetector:
                 attack_payload_hits += 1
                 if recon_seen_ts is not None and 0.0 <= (ev.ts - recon_seen_ts) <= 180.0:
                     fast_recon_to_attack = True
+            if ev.status in ERROR_STATUSES:
+                error_count += 1
 
             if idx > 0:
                 dt = ev.pair_dt if ev.pair_dt is not None else max(0.0, ev.ts - dynamic_events[idx - 1].ts)
@@ -630,21 +633,38 @@ class AiOffensiveDetector:
             else (statistics.median(post_error_dts) if post_error_dts else 0.0)
         )
 
+        # JA4H Stack Switching & Anti-UA-Spoofing Detection:
+        # Distinct header-order hashes (`ja4h_b`) for the SAME HTTP method!
+        max_ja4h_stacks_same_method = max((len(s) for s in ja4h_b_by_method.values()), default=0)
+        # Same User-Agent string emitting >=2 distinct JA4H header-order hashes on same method => UA Spoofing!
+        ja4h_ua_spoof_switch = any(len(s) >= 2 for s in ja4h_b_by_ua_method.values())
+
+        # Anti-Full-Browser-Header-Spoofing Guard (v1.0.1):
+        # Protects benign Corporate NAT (0 attack payloads, low errors) while ensuring
+        # an AI agent spoofing full Mozilla/5.0 + Accept-Language headers cannot mute
+        # bimodal sawtooth analytics when corroborated by attack probes + errors or JA4H spoofing.
+        has_non_browser = len(non_browser_families) >= 1
+        error_rate = (error_count / n) if n else 0.0
+        has_offensive_corroboration = (
+            (attack_payload_hits >= 2 and error_rate >= 0.20)
+            or ja4h_ua_spoof_switch
+        )
+        non_benign_context = has_non_browser or has_offensive_corroboration
+
         # Scale-invariant log-space bimodality (Otsu + Ashman's D + Sawtooth Cycles)
         bimod = compute_log_bimodality(inter_arrivals)
         has_legacy_sawtooth = (
             len(macro_pauses) >= 2
             and micro_burst_count >= 5
-            and len(non_browser_families) >= 1
+            and non_benign_context
         )
         has_bimodal_sawtooth = (
-            (bimod["is_scale_invariant_bimodal"] and len(non_browser_families) >= 1)
+            (bimod["is_scale_invariant_bimodal"] and non_benign_context)
             or has_legacy_sawtooth
         )
 
         # NAT-Safe Toolchain Switching:
         # Ignore purely benign multi-browser NAT (multiple standard_browser clients, 0 non-browser stacks)
-        has_non_browser = len(non_browser_families) >= 1
         family_transitions = max(0, len(family_sequence) - 1)
         bidirectional_switch = (
             has_non_browser
@@ -652,12 +672,6 @@ class AiOffensiveDetector:
             and len(client_families) >= 2
             and len(set(family_sequence)) < len(family_sequence)
         )
-
-        # JA4H Stack Switching & Anti-UA-Spoofing Detection:
-        # Distinct header-order hashes (`ja4h_b`) for the SAME HTTP method!
-        max_ja4h_stacks_same_method = max((len(s) for s in ja4h_b_by_method.values()), default=0)
-        # Same User-Agent string emitting >=2 distinct JA4H header-order hashes on same method => UA Spoofing!
-        ja4h_ua_spoof_switch = any(len(s) >= 2 for s in ja4h_b_by_ua_method.values())
         ja4h_bidir_switch = (
             len(ja4h_stack_seq) >= 3
             and len(set(ja4h_stack_seq)) >= 2
@@ -680,7 +694,7 @@ class AiOffensiveDetector:
             bonus_cycles = min(15.0, 5.0 * max(bimod["sawtooth_cycles"], len(macro_pauses)))
             think_time_score = min(40.0, 25.0 + bonus_cycles)
             llr_behavioral += 2.6 + min(1.4, 0.35 * max(bimod["sawtooth_cycles"], len(macro_pauses)))
-        elif len(post_error_dts) >= 3 and fast_burst_ratio < 0.65 and has_non_browser:
+        elif len(post_error_dts) >= 3 and fast_burst_ratio < 0.65 and non_benign_context:
             if think_band_ratio >= 0.45 and len(think_band_post_error_dts) >= 3:
                 think_time_score = min(35.0, 15.0 + 20.0 * think_band_ratio)
                 llr_behavioral += 1.6 + 1.0 * think_band_ratio
@@ -704,7 +718,7 @@ class AiOffensiveDetector:
         if state.crift_cross_tool_hops >= 1:
             crift_score += min(20.0, 12.0 * state.crift_cross_tool_hops)
             llr_behavioral += 1.8 * min(2, state.crift_cross_tool_hops)
-        elif state.crift_causal_hops >= 2 and has_non_browser:
+        elif state.crift_causal_hops >= 2 and non_benign_context:
             crift_score += min(15.0, 5.0 * state.crift_causal_hops)
             llr_behavioral += 1.0
         if state.high_bw_causal_hops >= 1 or large_resp_to_attack_hits >= 1:
@@ -726,9 +740,12 @@ class AiOffensiveDetector:
         if ja4h_ua_spoof_switch and (attack_payload_hits >= 1 or has_bimodal_sawtooth or state.crift_causal_hops >= 1):
             toolchain_score += 15.0
             llr_behavioral += 2.0
-        if fast_recon_to_attack and has_non_browser and (has_bimodal_sawtooth or fast_burst_ratio < 0.65):
+        if fast_recon_to_attack and non_benign_context and (has_bimodal_sawtooth or fast_burst_ratio < 0.65):
             toolchain_score += 5.0
             llr_behavioral += 0.6
+        if not has_non_browser and has_offensive_corroboration and has_bimodal_sawtooth:
+            toolchain_score += 10.0
+            llr_behavioral += 1.0
         if state.xff_spoof_count >= 1 and (attack_payload_hits >= 1 or len(state.seen_honeytokens) >= 1):
             toolchain_score += 8.0
             llr_behavioral += 1.0
