@@ -1,6 +1,7 @@
 # Wazuh AI Offensive Framework Detector (`wazuh-ai-detector` v1.0)
 
 [![Wazuh](https://img.shields.io/badge/Wazuh-v4.14%2B-00a9e5?style=flat-square)](https://wazuh.com)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25676302.svg)](https://doi.org/10.5281/zenodo.25676302)
 [![Hybrid F1](https://img.shields.io/badge/Hybrid%20F1--Score-1.000-1b9e77?style=flat-square)](#benchmark-results)
 [![Behavioral F1](https://img.shields.io/badge/Behavioral--Only%20F1-0.880-7570b3?style=flat-square)](#benchmark-results)
 [![Zero-Shot ARTEX](https://img.shields.io/badge/Zero--Shot%20ARTEX-1815x%20Faster-d95f02?style=flat-square)](#zero-shot-external-validation-air-ds-2026-001)
@@ -156,6 +157,20 @@ python3 -m unittest tests/test_v1_defensive_pipeline.py -v
 
 ---
 
-## Author & License
+## Citation & License
+If you use `wazuh-ai-detector` or our benchmark dataset in your research or SOC engineering, please cite:
+```bibtex
+@misc{cortes2026wazuh_ai_detector,
+  author       = {Jose Cortes},
+  title        = {Detect, Discriminate, and Drain: Scale-Invariant Behavioral Detection, Polymorphic Deception, and Active Cognitive API Tarpitting for Remote Agentic AI Web Attacks},
+  year         = {2026},
+  month        = dec,
+  publisher    = {Zenodo},
+  version      = {v1.0.0},
+  doi          = {10.5281/zenodo.25676302},
+  url          = {https://doi.org/10.5281/zenodo.25676302}
+}
+```
+
 **Jose Cortes** — `jlcmux@gmail.com` · [LinkedIn](https://www.linkedin.com/in/josecortesm/)  
 Released under the [MIT License](LICENSE). Strictly for defensive intrusion detection, SIEM engineering, and academic research. External validation references Renzon Cruz's `AIR-DS-2026-001` (`CC BY-NC-4.0`) without redistributing third-party data.
