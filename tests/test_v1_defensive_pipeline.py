@@ -29,7 +29,8 @@ from cognitive_gateway import (  # noqa: E402
     compute_ja4h,
     extract_crift_artifacts,
 )
-from import_public_access_log import convert_line  # noqa: E402
+from import_public_access_log import convert_line
+from import_caddy_log import convert_caddy_record  # noqa: E402
 
 
 def make_raw_event(**overrides: object) -> dict:
@@ -397,6 +398,80 @@ class TestWazuhAiDetectorV1(unittest.TestCase):
         self.assertEqual(ev.remote_addr, "10.0.0.5")
         self.assertEqual(ev.uri, "/api/Products")
         self.assertEqual(ev.status, 200)
+
+    def test_caddy_v2_importer_and_proxy_safe_tarpit_stage2(self) -> None:
+        caddy_rec = {
+            "ts": 1798398884.387,
+            "request": {
+                "remote_ip": "198.51.100.20",
+                "client_ip": "198.51.100.20",
+                "proto": "HTTP/2.0",
+                "method": "GET",
+                "host": "dashboard.finzip.io",
+                "uri": "/api/v1/status?ok=1",
+                "headers": {
+                    "User-Agent": ["Mozilla/5.0 Chrome/145.0"],
+                    "Accept-Language": ["en-US,en;q=0.9"],
+                    "Accept": ["text/html,*/*"],
+                },
+                "tls": {"version": 772, "cipher_suite": 4865, "proto": "h2"},
+            },
+            "status": 200,
+            "size": 512,
+            "duration": 0.002,
+            "resp_headers": {"Content-Type": ["application/json"]},
+        }
+        rec = convert_caddy_record(caddy_rec, enable_header_set_fp=True)
+        assert rec
+        self.assertEqual(rec["telemetry"]["remote_addr"], "198.51.100.20")
+        self.assertEqual(rec["telemetry"]["host"], "dashboard.finzip.io")
+        self.assertTrue(rec["telemetry"]["ja4h_ab"])
+
+        # Behind a trusted reverse proxy that always injects X-Forwarded-For,
+        # Stage 2 (403 ingress gate) must NOT be bypassed without the canary key.
+        eng = PolymorphicDeceptionAndTarpit(
+            app_profile="generic",
+            deception_mode="polymorphic",
+            defense_mode="cognitive_tarpit",
+            secret_key="proxy-stage2-secret",
+            tarpit_delay_min=0.0,
+            tarpit_delay_max=0.0,
+        )
+        ctx, _ = eng.issue_session_lure_context("198.51.100.20", "ge11nn040000_aaaaaaaaaaaa")
+        chain_uri = "/api/v2/internal/admin-sessions"
+        proxy_hdrs = [("X-Forwarded-For", "198.51.100.20"), ("X-Real-IP", "198.51.100.20")]
+        d = eng.inspect_request_deception(chain_uri, {"ctx": [ctx]}, proxy_hdrs, "", "198.51.100.20")
+        resp = eng.build_lure_or_tarpit_response(
+            chain_uri, {"ctx": [ctx]}, proxy_hdrs, "198.51.100.20", "ge11nn040000_aaaaaaaaaaaa", d, behind_trusted_proxy=True
+        )
+        assert resp
+        self.assertEqual(resp[0], 403)
+        self.assertEqual(resp[3]["tarpit_stage"], "stage2_ingress_gate")
+
+    def test_internet_passive_crawler_zero_fp(self) -> None:
+        det = AiOffensiveDetector(enable_deception=False)
+        alerts_all = []
+        # Passive multi-subdomain CT screenshotter: alternating 0.04s asset loads & 12s pauses, 0 attacks/errors
+        t = 6000.0
+        for cycle in range(4):
+            for uri, al in [("/", "en-US,en;q=0.9"), ("/index.html", ""), ("/js/misc.js", "")]:
+                ev = HttpEvent.from_raw(
+                    make_raw_event(
+                        ts_epoch=t,
+                        remote_addr="203.0.113.77",
+                        user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X)",
+                        accept_language=al,
+                        uri=uri,
+                        request_uri=uri,
+                        status=200,
+                    )
+                )
+                assert ev
+                alerts_all.extend(det.process_event(ev))
+                t += 0.04
+            t += 12.0
+        types = {a["ai_detector"]["event_type"] for a in alerts_all}
+        self.assertNotIn("ai_agent_behavioral_high", types)
 
 
 if __name__ == "__main__":

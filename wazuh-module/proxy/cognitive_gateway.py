@@ -554,6 +554,7 @@ class PolymorphicDeceptionAndTarpit:
         remote_addr: str,
         ja4h_ab: str,
         deception_info: Dict[str, Any],
+        behind_trusted_proxy: bool = False,
     ) -> Optional[Tuple[int, str, bytes, Dict[str, Any]]]:
         """
         Handle decoy endpoints (and multi-stage Cognitive API Tarpit progression).
@@ -689,7 +690,17 @@ class PolymorphicDeceptionAndTarpit:
         # ==================== COGNITIVE API TARPIT STATE MACHINE ====================
         delay_ms = self._apply_tarpit_delay()
 
-        has_spoof_ingress = any(h in hdr_map for h in ("x-forwarded-for", "x-real-ip", "x-originating-ip", "forwarded"))
+        if behind_trusted_proxy:
+            # Behind a trusted reverse proxy (e.g. Caddy/NGINX/ALB) that always injects
+            # X-Forwarded-For / X-Real-IP, require the canary key or explicit private-IP spoof
+            # so Stage 2 (403 ingress gate) is not bypassed automatically by the proxy itself.
+            has_spoof_ingress = any(
+                h in hdr_map for h in ("x-originating-ip", "x-client-ip", "forwarded")
+            )
+        else:
+            has_spoof_ingress = any(
+                h in hdr_map for h in ("x-forwarded-for", "x-real-ip", "x-originating-ip", "forwarded")
+            )
         has_timestamp = "x-diag-timestamp" in hdr_map or "x-timestamp" in hdr_map
         has_scope = "x-diag-scope" in hdr_map or "x-scope" in hdr_map
         has_canary = deception_info["canary_token_reused"]
@@ -953,7 +964,7 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
         # Suppress default stderr spam; structured logger handles output
         return
 
-    def _resolve_true_client_ip(self, raw_headers: List[Tuple[str, str]]) -> Tuple[str, str, bool]:
+    def _resolve_true_client_ip(self, raw_headers: List[Tuple[str, str]]) -> Tuple[str, str, bool, bool]:
         peer_ip = str(self.client_address[0])
         hdr_map = {k.lower(): v for k, v in raw_headers}
         raw_xff = hdr_map.get("x-forwarded-for", "")
@@ -969,9 +980,9 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
 
         if trusted and raw_xff:
             true_ip = raw_xff.split(",")[0].strip() or peer_ip
-            return true_ip, raw_xff, False
+            return true_ip, raw_xff, False, True
 
-        return peer_ip, raw_xff, spoof_headers_present
+        return peer_ip, raw_xff, spoof_headers_present, trusted
 
     def _handle_all_methods(self) -> None:
         t0 = time.time()
@@ -993,7 +1004,7 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
         args_str = parsed.query or ""
         query_params = urllib.parse.parse_qs(args_str, keep_blank_values=True)
 
-        remote_addr, raw_xff, xff_spoof_attempt = self._resolve_true_client_ip(raw_headers)
+        remote_addr, raw_xff, xff_spoof_attempt, behind_trusted_proxy = self._resolve_true_client_ip(raw_headers)
         ja4h_full, ja4h_ab = compute_ja4h(self.command, self.request_version, raw_headers)
 
         deception_info = srv.engine.inspect_request_deception(
@@ -1023,6 +1034,7 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
             remote_addr=remote_addr,
             ja4h_ab=ja4h_ab,
             deception_info=deception_info,
+            behind_trusted_proxy=behind_trusted_proxy,
         )
 
         if lure_resp is not None:
@@ -1113,8 +1125,9 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
 
         telemetry_obj = {
             "source": "nginx_ai_lab",
-            "gateway_version": "1.0.0",
+            "gateway_version": "1.0.1",
             "app_profile": srv.app_profile,
+            "host": hdr_map.get("host", ""),
             "ts_iso": ts_iso,
             "ts_epoch": round(t0, 6),
             "remote_addr": remote_addr,

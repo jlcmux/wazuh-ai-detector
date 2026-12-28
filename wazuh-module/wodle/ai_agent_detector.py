@@ -639,27 +639,48 @@ class AiOffensiveDetector:
         # Same User-Agent string emitting >=2 distinct JA4H header-order hashes on same method => UA Spoofing!
         ja4h_ua_spoof_switch = any(len(s) >= 2 for s in ja4h_b_by_ua_method.values())
 
-        # Anti-Full-Browser-Header-Spoofing Guard (v1.0.1):
-        # Protects benign Corporate NAT (0 attack payloads, low errors) while ensuring
-        # an AI agent spoofing full Mozilla/5.0 + Accept-Language headers cannot mute
-        # bimodal sawtooth analytics when corroborated by attack probes + errors or JA4H spoofing.
+        # Anti-Full-Browser-Header-Spoofing & Internet-Noise Guards (v1.0.2):
+        # 1. Protects benign Corporate NAT (0 attack payloads, low errors) while ensuring
+        #    an AI agent spoofing full Mozilla/5.0 + Accept-Language headers cannot mute
+        #    bimodal sawtooth analytics when corroborated by attack probes + errors or JA4H spoofing.
+        # 2. Filters purely passive headless-browser screenshotters/CT crawlers that emit
+        #    only `spoofed_browser_script` with 0 attack probes, 0 recon paths, 0 mutations, 0 CRIFT.
+        # 3. Filters two-stage high-speed exploit burst scanners (fast_burst_ratio >= 0.90)
+        #    that lack multi-cycle sawtooth alternation, paced mutations, or CRIFT loops.
         has_non_browser = len(non_browser_families) >= 1
         error_rate = (error_count / n) if n else 0.0
+        passive_browser_crawler = (
+            non_browser_families == {"spoofed_browser_script"}
+            and attack_payload_hits == 0
+            and error_rate < 0.15
+            and paced_mutation_pairs == 0
+            and state.crift_causal_hops == 0
+            and not ja4h_ua_spoof_switch
+        )
         has_offensive_corroboration = (
             (attack_payload_hits >= 2 and error_rate >= 0.20)
             or ja4h_ua_spoof_switch
         )
-        non_benign_context = has_non_browser or has_offensive_corroboration
+        non_benign_context = (has_non_browser and not passive_browser_crawler) or has_offensive_corroboration
 
         # Scale-invariant log-space bimodality (Otsu + Ashman's D + Sawtooth Cycles)
         bimod = compute_log_bimodality(inter_arrivals)
+        two_stage_burst_scanner = (
+            fast_burst_ratio >= 0.80
+            and bimod["sawtooth_cycles"] < 3
+            and len(non_browser_families) <= 1
+            and paced_mutation_pairs == 0
+            and state.crift_causal_hops == 0
+            and not ja4h_ua_spoof_switch
+        )
         has_legacy_sawtooth = (
             len(macro_pauses) >= 2
             and micro_burst_count >= 5
             and non_benign_context
+            and not two_stage_burst_scanner
         )
         has_bimodal_sawtooth = (
-            (bimod["is_scale_invariant_bimodal"] and non_benign_context)
+            (bimod["is_scale_invariant_bimodal"] and non_benign_context and not two_stage_burst_scanner)
             or has_legacy_sawtooth
         )
 
