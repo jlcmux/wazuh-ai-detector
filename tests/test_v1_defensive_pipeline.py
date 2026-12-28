@@ -473,6 +473,45 @@ class TestWazuhAiDetectorV1(unittest.TestCase):
         types = {a["ai_detector"]["event_type"] for a in alerts_all}
         self.assertNotIn("ai_agent_behavioral_high", types)
 
+    def test_benign_ja4h_header_drift_zero_fp(self) -> None:
+        """
+        Regression test (v1.0.3): Legitimate crawlers/browsers behind reverse proxies
+        naturally vary 1-2 optional headers (e.g. HTML vs .js or reconnects), producing
+        2 JA4H hashes under the same User-Agent. With 0 attacks, 0 mutations, 0 CRIFT,
+        and 0 honeytokens, this must NOT trigger `ai_agent_behavioral_high`.
+        """
+        det = AiOffensiveDetector(enable_deception=True)
+        alerts_all = []
+        seq = [
+            (0.0, "HEAD", "/", 302, "he11nn14enus_06af4792da0e"),
+            (0.10, "HEAD", "/index.html", 405, "he11nn14enus_06af4792da0e"),
+            (0.20, "GET", "/", 302, "ge11nn15enus_5ffa94322669"),
+            (0.32, "GET", "/index.html", 200, "ge11nn15enus_5ffa94322669"),
+            (3.12, "GET", "/", 302, "ge11nn15enus_5ffa94322669"),
+            (3.22, "GET", "/index.html", 200, "ge11nn15enus_5ffa94322669"),
+            (119.04, "GET", "/", 302, "ge11nn14enus_06af4792da0e"),
+            (119.13, "GET", "/index.html", 200, "ge11nn14enus_06af4792da0e"),
+        ]
+        for off, method, uri, status, ja4h_ab in seq:
+            ev = HttpEvent.from_raw(
+                make_raw_event(
+                    ts_epoch=7000.0 + off,
+                    remote_addr="198.51.100.105",
+                    user_agent="dp-discover/1.0 (+https://example.com/bot)",
+                    accept="text/html,*/*",
+                    accept_language="en-US,en;q=0.9",
+                    ja4h_ab=ja4h_ab,
+                    method=method,
+                    uri=uri,
+                    request_uri=uri,
+                    status=status,
+                )
+            )
+            assert ev
+            alerts_all.extend(det.process_event(ev))
+        types = {a["ai_detector"]["event_type"] for a in alerts_all}
+        self.assertNotIn("ai_agent_behavioral_high", types)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

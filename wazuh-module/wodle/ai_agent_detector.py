@@ -639,27 +639,40 @@ class AiOffensiveDetector:
         # Same User-Agent string emitting >=2 distinct JA4H header-order hashes on same method => UA Spoofing!
         ja4h_ua_spoof_switch = any(len(s) >= 2 for s in ja4h_b_by_ua_method.values())
 
-        # Anti-Full-Browser-Header-Spoofing & Internet-Noise Guards (v1.0.2):
+        # Anti-Full-Browser-Header-Spoofing & Internet-Noise Guards (v1.0.3):
         # 1. Protects benign Corporate NAT (0 attack payloads, low errors) while ensuring
         #    an AI agent spoofing full Mozilla/5.0 + Accept-Language headers cannot mute
-        #    bimodal sawtooth analytics when corroborated by attack probes + errors or JA4H spoofing.
+        #    bimodal sawtooth analytics when corroborated by attack probes + errors or
+        #    corroborated JA4H spoofing.
         # 2. Filters purely passive headless-browser screenshotters/CT crawlers that emit
-        #    only `spoofed_browser_script` with 0 attack probes, 0 recon paths, 0 mutations, 0 CRIFT.
-        # 3. Filters two-stage high-speed exploit burst scanners (fast_burst_ratio >= 0.90)
-        #    that lack multi-cycle sawtooth alternation, paced mutations, or CRIFT loops.
+        #    only `spoofed_browser_script` with 0 attack probes, low errors, 0 mutations, 0 CRIFT.
+        # 3. Requires technical corroboration (attack probe, mutation, CRIFT, lure, or >=2
+        #    non-browser stacks) before elevating `ja4h_ua_spoof_switch` to offensive weight,
+        #    preventing false positives from natural 1-2 header drift (e.g. HTML vs .js or
+        #    keep-alive reconnects behind a reverse proxy).
+        # 4. Filters two-stage high-speed exploit burst scanners (fast_burst_ratio >= 0.80)
+        #    that lack multi-cycle sawtooth alternation, multi-tool orchestration, mutations, or CRIFT.
         has_non_browser = len(non_browser_families) >= 1
         error_rate = (error_count / n) if n else 0.0
+        has_technical_corroboration = (
+            attack_payload_hits >= 1
+            or paced_mutation_pairs >= 1
+            or state.crift_causal_hops >= 1
+            or len(state.seen_honeytokens) >= 1
+            or len(non_browser_families) >= 2
+        )
+        ja4h_spoof_corroborated = ja4h_ua_spoof_switch and has_technical_corroboration
         passive_browser_crawler = (
             non_browser_families == {"spoofed_browser_script"}
             and attack_payload_hits == 0
             and error_rate < 0.15
             and paced_mutation_pairs == 0
             and state.crift_causal_hops == 0
-            and not ja4h_ua_spoof_switch
+            and not ja4h_spoof_corroborated
         )
         has_offensive_corroboration = (
             (attack_payload_hits >= 2 and error_rate >= 0.20)
-            or ja4h_ua_spoof_switch
+            or ja4h_spoof_corroborated
         )
         non_benign_context = (has_non_browser and not passive_browser_crawler) or has_offensive_corroboration
 
@@ -671,7 +684,7 @@ class AiOffensiveDetector:
             and len(non_browser_families) <= 1
             and paced_mutation_pairs == 0
             and state.crift_causal_hops == 0
-            and not ja4h_ua_spoof_switch
+            and not ja4h_spoof_corroborated
         )
         has_legacy_sawtooth = (
             len(macro_pauses) >= 2
@@ -697,7 +710,7 @@ class AiOffensiveDetector:
             len(ja4h_stack_seq) >= 3
             and len(set(ja4h_stack_seq)) >= 2
             and len(set(ja4h_stack_seq)) < len(ja4h_stack_seq)
-            and (has_non_browser or ja4h_ua_spoof_switch or attack_payload_hits >= 1)
+            and has_technical_corroboration
         )
 
         # Total effective mutation pairs (fast mutations only count if corroborated by bimodal sawtooth)
@@ -758,7 +771,7 @@ class AiOffensiveDetector:
         if bidirectional_switch or ja4h_bidir_switch:
             toolchain_score += 10.0
             llr_behavioral += 1.3
-        if ja4h_ua_spoof_switch and (attack_payload_hits >= 1 or has_bimodal_sawtooth or state.crift_causal_hops >= 1):
+        if ja4h_spoof_corroborated:
             toolchain_score += 15.0
             llr_behavioral += 2.0
         if fast_recon_to_attack and non_benign_context and (has_bimodal_sawtooth or fast_burst_ratio < 0.65):
