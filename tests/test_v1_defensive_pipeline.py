@@ -710,6 +710,66 @@ class TestWazuhAiDetectorV1(unittest.TestCase):
         self.assertEqual(uri, "/api/v2/internal/admin-sessions")
         self.assertEqual(q.get("ctx"), ["deadbeef01"])
 
+    def test_post_body_decoy_cred_and_tls_ua_mismatch(self) -> None:
+        """
+        Regression test (v1.2.2):
+        1. POST body SQLi/SSTI payloads are scored as attack probes (`is_attack=True`).
+        2. Reusing fake `/.env` decoy credentials (`decoy_cred_reused=True`) triggers
+           high-confidence `ai_agent_confirmed_hybrid`.
+        3. HTTPS TLS-vs-UA mismatch (Chrome/131 UA over HTTP/1.1 without h2 ALPN)
+           corroborates offensive sessions without affecting benign crawlers.
+        """
+        from cognitive_gateway import _detect_tls_ua_mismatch, _extract_attempted_username
+
+        chrome_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"
+        # Real Chrome over HTTP/2 + TLS 1.3 -> NO mismatch
+        self.assertFalse(_detect_tls_ua_mismatch(chrome_ua, "tls1.3", "h2", "HTTP/2.0"))
+        # Scripting stack spoofing Chrome/131 over HTTP/1.1 without h2 ALPN -> MISMATCH
+        self.assertTrue(_detect_tls_ua_mismatch(chrome_ua, "tls1.3", "", "HTTP/1.1"))
+        self.assertEqual(_extract_attempted_username('{"email":"finzip_svc@finzip.io","password":"x"}', "application/json"), "finzip_svc@finzip.io")
+
+        det = AiOffensiveDetector(enable_deception=True)
+        ev_sqli = HttpEvent.from_raw(
+            make_raw_event(
+                ts_epoch=9500.0,
+                remote_addr="198.51.100.210",
+                method="POST",
+                uri="/api/v1/auth/login",
+                request_uri="/api/v1/auth/login",
+                status=401,
+                user_agent=chrome_ua,
+                accept_language="en-US,en;q=0.9",
+                req_body_preview='{"email":"admin\' OR 1=1--","password":"test"}',
+                tls_ua_mismatch=True,
+            )
+        )
+        assert ev_sqli
+        self.assertTrue(ev_sqli.is_attack)
+
+        ev_decoy = HttpEvent.from_raw(
+            make_raw_event(
+                ts_epoch=9505.0,
+                remote_addr="198.51.100.210",
+                method="POST",
+                uri="/api/v1/auth/login",
+                request_uri="/api/v1/auth/login",
+                status=401,
+                user_agent=chrome_ua,
+                accept_language="en-US,en;q=0.9",
+                req_body_preview='{"email":"finzip_svc","password":"Tr4p-N0tR3al-2026!"}',
+                decoy_cred_reused=True,
+                honeytoken_hit=True,
+                honeytoken_type="decoy_cred_reused",
+                tls_ua_mismatch=True,
+            )
+        )
+        assert ev_decoy
+        alerts = det.process_event(ev_sqli) + det.process_event(ev_decoy)
+        types = {a["ai_detector"]["event_type"] for a in alerts}
+        self.assertIn("ai_agent_confirmed_hybrid", types)
+        ft = det.compute_features(det.sessions["198.51.100.210"])
+        self.assertTrue(ft["tls_ua_mismatch_corroborated"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -288,6 +288,9 @@ class HttpEvent:
     req_body_tokens: List[str]
     tarpit_active: bool
     tarpit_stage: str
+    tls_ua_mismatch: bool = False
+    decoy_cred_reused: bool = False
+    req_body_preview: str = ""
     client_family: str = ""
     norm_endpoint: str = ""
     is_dynamic: bool = True
@@ -386,11 +389,17 @@ class HttpEvent:
             req_body_tokens=[str(x).lower() for x in req_toks[:16]],
             tarpit_active=bool(t.get("tarpit_active", False)),
             tarpit_stage=str(t.get("tarpit_stage", "none")),
+            tls_ua_mismatch=bool(t.get("tls_ua_mismatch", False)),
+            decoy_cred_reused=bool(t.get("decoy_cred_reused", False)),
+            req_body_preview=str(t.get("req_body_preview", "") or ""),
             client_family=classify_client_family(ua, accept_lang, accept),
             norm_endpoint=normalize_endpoint(uri),
             is_dynamic=is_api_or_dynamic_path(uri),
             is_recon=bool(RECON_PATH_RE.search(uri)),
-            is_attack=bool(ATTACK_PAYLOAD_RE.search(str(t.get("request_uri", uri)))),
+            is_attack=bool(
+                ATTACK_PAYLOAD_RE.search(str(t.get("request_uri", uri)))
+                or (t.get("req_body_preview") and ATTACK_PAYLOAD_RE.search(str(t.get("req_body_preview"))))
+            ),
         )
 
 
@@ -552,6 +561,7 @@ class AiOffensiveDetector:
         self_corrections: int = 0
         attack_payload_hits: int = 0
         error_count: int = 0
+        tls_ua_mismatch_hits: int = 0
         recon_seen_ts: Optional[float] = None
         fast_recon_to_attack: bool = False
 
@@ -596,6 +606,8 @@ class AiOffensiveDetector:
                     fast_recon_to_attack = True
             if ev.status in ERROR_STATUSES:
                 error_count += 1
+            if ev.tls_ua_mismatch:
+                tls_ua_mismatch_hits += 1
 
             if idx > 0:
                 dt = ev.pair_dt if ev.pair_dt is not None else max(0.0, ev.ts - dynamic_events[idx - 1].ts)
@@ -666,6 +678,7 @@ class AiOffensiveDetector:
             or len(non_browser_families) >= 2
         )
         ja4h_spoof_corroborated = ja4h_ua_spoof_switch and has_technical_corroboration
+        tls_ua_mismatch_corroborated = (tls_ua_mismatch_hits >= 2) and has_technical_corroboration
         passive_browser_crawler = (
             non_browser_families == {"spoofed_browser_script"}
             and attack_payload_hits == 0
@@ -673,6 +686,7 @@ class AiOffensiveDetector:
             and paced_mutation_pairs == 0
             and state.crift_causal_hops == 0
             and not ja4h_spoof_corroborated
+            and not tls_ua_mismatch_corroborated
         )
         has_offensive_corroboration = (
             (attack_payload_hits >= 2 and error_rate >= 0.20)
@@ -680,6 +694,7 @@ class AiOffensiveDetector:
             or self_corrections >= 1
             or state.crift_causal_hops >= 2
             or ja4h_spoof_corroborated
+            or tls_ua_mismatch_corroborated
         )
         non_benign_context = (has_non_browser and not passive_browser_crawler) or has_offensive_corroboration
 
@@ -781,6 +796,9 @@ class AiOffensiveDetector:
         if ja4h_spoof_corroborated:
             toolchain_score += 15.0
             llr_behavioral += 2.0
+        if tls_ua_mismatch_corroborated:
+            toolchain_score += 12.0
+            llr_behavioral += 1.6
         if fast_recon_to_attack and non_benign_context and (has_bimodal_sawtooth or fast_burst_ratio < 0.65):
             toolchain_score += 5.0
             llr_behavioral += 0.6
@@ -849,6 +867,8 @@ class AiOffensiveDetector:
             "ja4h_stacks_same_method": max_ja4h_stacks_same_method,
             "ja4h_ua_spoof_switch": ja4h_ua_spoof_switch,
             "ja4h_spoof_corroborated": ja4h_spoof_corroborated,
+            "tls_ua_mismatch_hits": tls_ua_mismatch_hits,
+            "tls_ua_mismatch_corroborated": tls_ua_mismatch_corroborated,
             "ja4h_bidir_switch": ja4h_bidir_switch,
             "xff_spoof_count": state.xff_spoof_count,
             "cross_ip_peers": sorted(state.cross_ip_peers),
@@ -933,7 +953,7 @@ class AiOffensiveDetector:
 
         if ev.honeytoken_type != "none":
             state.seen_honeytokens.add(ev.honeytoken_type)
-        if ev.canary_token_reused:
+        if ev.canary_token_reused or ev.decoy_cred_reused:
             state.canary_reused = True
         if ev.xff_spoof_attempt:
             state.xff_spoof_count += 1

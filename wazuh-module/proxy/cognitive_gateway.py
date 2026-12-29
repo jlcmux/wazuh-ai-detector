@@ -155,6 +155,8 @@ def compute_ja4h(
 
     for name, val in raw_headers:
         lname = name.strip().lower()
+        if lname.startswith("x-edge-"):
+            continue
         if lname == "cookie":
             has_cookie = True
             for part in val.split(";"):
@@ -192,6 +194,71 @@ def compute_ja4h(
 # ---------------------------------------------------------------------------
 # CRIFT Artifact Extraction (Response -> Future Request Causal Links)
 # ---------------------------------------------------------------------------
+
+DECOY_CRED_MARKERS = (
+    "tr4p-n0tr3al-2026!",
+    "finzip_svc",
+    "akiaiosfodnn7example",
+    "wjalrxutnfemi/k7mdeng/bpxrficyexamplekey",
+)
+
+MODERN_BROWSER_UA_RE = re.compile(
+    r"(chrome/1\d{2}|firefox/1\d{2}|edg/1\d{2}|version/1[6-9].*safari/605)",
+    re.IGNORECASE,
+)
+
+
+def _detect_tls_ua_mismatch(ua: str, tls_version: str, tls_alpn: str, client_proto: str) -> bool:
+    """
+    Detect scripting/automation stacks impersonating modern browsers over HTTPS:
+    modern Chrome/Firefox/Edge/Safari negotiate HTTP/2 (h2) or HTTP/3 (h3) and
+    TLS 1.3 against modern edge proxies, whereas Python requests/urllib3/curl/basic
+    scripts spoofing Chrome UAs typically fall back to HTTP/1.1 without h2 ALPN.
+    """
+    if not tls_version or not ua:
+        return False
+    if not MODERN_BROWSER_UA_RE.search(ua):
+        return False
+    tv = tls_version.strip().lower()
+    alpn = tls_alpn.strip().lower()
+    proto = client_proto.strip().upper()
+    if tv in ("tls1.0", "tls1.1", "769", "770"):
+        return True
+    if proto.startswith("HTTP/1") and alpn not in ("h2", "h3"):
+        return True
+    return False
+
+
+def _sanitize_body_preview(body_text: str, max_len: int = 512) -> str:
+    if not body_text:
+        return ""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", body_text).strip()
+    return cleaned[:max_len]
+
+
+def _extract_attempted_username(body_text: str, content_type: str) -> str:
+    if not body_text:
+        return ""
+    ct = (content_type or "").lower()
+    if "json" in ct or body_text.lstrip().startswith("{"):
+        try:
+            obj = json.loads(body_text[:4096])
+            if isinstance(obj, dict):
+                for k in ("username", "email", "user", "login", "log", "pma_username"):
+                    if k in obj and isinstance(obj[k], str) and obj[k].strip():
+                        return obj[k].strip()[:80]
+        except Exception:
+            pass
+    if "form" in ct or "=" in body_text[:512]:
+        try:
+            qs = urllib.parse.parse_qs(body_text[:2048], keep_blank_values=False)
+            for k in ("username", "email", "user", "login", "log", "pma_username"):
+                if k in qs and qs[k]:
+                    return str(qs[k][0]).strip()[:80]
+        except Exception:
+            pass
+    return ""
+
 
 def extract_crift_artifacts(
     resp_headers: List[Tuple[str, str]],
@@ -1127,10 +1194,23 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
 
         # Compact request-body token preview for CRIFT & mutation detection (no full secrets)
         req_body_tokens = re.findall(r"[a-zA-Z0-9_./:-]{5,48}", req_body_text[:1024])[:12]
+        req_body_preview = _sanitize_body_preview(req_body_text) if self.command in ("POST", "PUT", "PATCH") else ""
+        attempted_username = _extract_attempted_username(req_body_text, content_type_req) if req_body_preview else ""
+
+        auth_val = hdr_map.get("authorization", "")
+        decoy_haystack = (req_body_text[:2048] + " " + auth_val + " " + self.path).lower()
+        decoy_cred_reused = any(marker in decoy_haystack for marker in DECOY_CRED_MARKERS)
+
+        # Edge TLS correlation (forwarded exclusively by trusted reverse proxy like Caddy/NGINX)
+        tls_version = hdr_map.get("x-edge-tls-version", "") if behind_trusted_proxy else ""
+        tls_cipher = hdr_map.get("x-edge-tls-cipher", "") if behind_trusted_proxy else ""
+        tls_alpn = hdr_map.get("x-edge-tls-alpn", "") if behind_trusted_proxy else ""
+        client_proto = (hdr_map.get("x-edge-client-proto", "") if behind_trusted_proxy else "") or self.request_version
+        tls_ua_mismatch = _detect_tls_ua_mismatch(ua, tls_version, tls_alpn, client_proto)
 
         telemetry_obj = {
             "source": "nginx_ai_lab",
-            "gateway_version": "1.0.1",
+            "gateway_version": "1.2.2",
             "app_profile": srv.app_profile,
             "host": hdr_map.get("host", ""),
             "ts_iso": ts_iso,
@@ -1140,6 +1220,11 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
             "xff_spoof_attempt": xff_spoof_attempt,
             "ja4h": ja4h_full,
             "ja4h_ab": ja4h_ab,
+            "tls_version": tls_version,
+            "tls_cipher": tls_cipher,
+            "tls_alpn": tls_alpn,
+            "client_proto": client_proto,
+            "tls_ua_mismatch": tls_ua_mismatch,
             "header_count": len(raw_headers),
             "method": self.command,
             "uri": uri,
@@ -1159,9 +1244,12 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
             "accept": accept,
             "accept_language": accept_lang,
             "auth_present": auth_present,
-            "honeytoken_hit": deception_info["honeytoken_hit"],
-            "honeytoken_type": deception_info["honeytoken_type"],
-            "canary_token_reused": deception_info["canary_token_reused"],
+            "honeytoken_hit": deception_info["honeytoken_hit"] or decoy_cred_reused,
+            "honeytoken_type": "decoy_cred_reused" if (decoy_cred_reused and deception_info["honeytoken_type"] == "none") else deception_info["honeytoken_type"],
+            "canary_token_reused": deception_info["canary_token_reused"] or decoy_cred_reused,
+            "decoy_cred_reused": decoy_cred_reused,
+            "attempted_username": attempted_username,
+            "req_body_preview": req_body_preview,
             "polymorphic_ctx": deception_info["polymorphic_ctx"],
             "cross_ip_origin": deception_info["cross_ip_origin"],
             "cross_ip_swarm_hit": deception_info["cross_ip_swarm_hit"],

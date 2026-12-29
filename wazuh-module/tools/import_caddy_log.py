@@ -20,10 +20,16 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import urllib.parse
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+
+MODERN_BROWSER_UA_RE = re.compile(
+    r"(chrome/1\d{2}|firefox/1\d{2}|edg/1\d{2}|version/1[6-9].*safari/605)",
+    re.IGNORECASE,
+)
 
 
 VOLATILE_HEADERS = {
@@ -126,6 +132,20 @@ def convert_caddy_record(
     duration = round(float(rec.get("duration") or 0.0), 6)
     dt_iso = datetime.fromtimestamp(ts_epoch, tz=timezone.utc).isoformat()
 
+    tls_ver_raw = str(tls.get("version") or "")
+    tls_ver = {"772": "tls1.3", "771": "tls1.2", "770": "tls1.1", "769": "tls1.0"}.get(tls_ver_raw, tls_ver_raw)
+    tls_cipher = str(tls.get("cipher_suite") or "")
+    tls_alpn = str(tls.get("proto") or "")
+    tls_ua_mismatch = bool(
+        tls_ver
+        and ua
+        and MODERN_BROWSER_UA_RE.search(ua)
+        and (
+            tls_ver in ("tls1.0", "tls1.1")
+            or (proto.upper().startswith("HTTP/1") and tls_alpn.lower() not in ("h2", "h3"))
+        )
+    )
+
     return {
         "telemetry": {
             "source": source_tag,
@@ -138,6 +158,11 @@ def convert_caddy_record(
             "xff_spoof_attempt": bool(xff),
             "ja4h": "",
             "ja4h_ab": ja4h_ab,
+            "tls_version": tls_ver,
+            "tls_cipher": tls_cipher,
+            "tls_alpn": tls_alpn,
+            "client_proto": proto,
+            "tls_ua_mismatch": tls_ua_mismatch,
             "header_count": len(headers),
             "method": method,
             "uri": uri,
