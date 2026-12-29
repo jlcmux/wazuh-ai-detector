@@ -1002,6 +1002,11 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         uri = parsed.path or "/"
         args_str = parsed.query or ""
+        # Handle automated OpenAPI parsers that URL-encode '?' as '%3F' from spec path keys
+        if not args_str and ("%3f" in uri.lower()):
+            unq = urllib.parse.unquote(uri)
+            if "?" in unq:
+                uri, args_str = unq.split("?", 1)
         query_params = urllib.parse.parse_qs(args_str, keep_blank_values=True)
 
         remote_addr, raw_xff, xff_spoof_attempt, behind_trusted_proxy = self._resolve_true_client_ip(raw_headers)

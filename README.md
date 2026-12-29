@@ -1,15 +1,16 @@
-# Wazuh AI Offensive Framework Detector (`wazuh-ai-detector` v1.0)
+# Wazuh AI Offensive Framework Detector (`wazuh-ai-detector` v1.2)
 
-[![Wazuh](https://img.shields.io/badge/Wazuh-v4.14%2B-00a9e5?style=flat-square)](https://wazuh.com)
+[![Release](https://img.shields.io/badge/Release-v1.2.1-0ea5e9?style=flat-square)](https://github.com/jlcmux/wazuh-ai-detector/releases)
+[![SIEM](https://img.shields.io/badge/SIEM-Wazuh%20%7C%20OCSF%20%7C%20ECS%20%7C%20CEF%20%7C%20Syslog-00a9e5?style=flat-square)](docs/MULTI_PROXY_SIEM_INTEGRATION.md)
+[![Proxies](https://img.shields.io/badge/Proxies-NGINX%20njs%20%7C%20Cloudflare%20%7C%20Caddy%20%7C%20Envoy-0f766e?style=flat-square)](docs/MULTI_PROXY_SIEM_INTEGRATION.md)
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25676302.svg)](https://doi.org/10.5281/zenodo.25676302)
-[![Hybrid F1](https://img.shields.io/badge/Hybrid%20F1--Score-1.000-1b9e77?style=flat-square)](#benchmark-results)
-[![Behavioral F1](https://img.shields.io/badge/Behavioral--Only%20F1-0.880-7570b3?style=flat-square)](#benchmark-results)
-[![Zero-Shot ARTEX](https://img.shields.io/badge/Zero--Shot%20ARTEX-1815x%20Faster-d95f02?style=flat-square)](#zero-shot-external-validation-air-ds-2026-001)
+[![Hybrid F1](https://img.shields.io/badge/Hybrid%20F1--Score-1.000%20(22)%20%7C%200.979%20(48)-1b9e77?style=flat-square)](#benchmark-results)
+[![Zero-Shot ARTEX](https://img.shields.io/badge/Zero--Shot%20ARTEX-1815x%20Faster-d95f02?style=flat-square)](#2-zero-shot-external-validation-air-ds-2026-001)
 [![FPR](https://img.shields.io/badge/False%20Positive%20Rate-0.0%25-2b7bba?style=flat-square)](#benchmark-results)
 [![Zero Deps](https://img.shields.io/badge/Python-Stdlib%20Only-3776ab?style=flat-square)](wazuh-module/wodle/ai_agent_detector.py)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green?style=flat-square)](LICENSE)
 
-> **Detect, Discriminate, and Drain: A zero-dependency Wazuh v4.14+ defense architecture combining scale-invariant behavioral analytics (Ashman's $D$ + JA4H + CRIFT), app-contextual polymorphic HMAC deception, and a legal 5-stage Stateful Cognitive API Tarpit via Wazuh Active Response — protecting remote web apps and APIs without endpoint visibility over the attacker.**
+> **Detect, Discriminate, and Drain: A zero-dependency, proxy- & SIEM-agnostic defense architecture (native Wazuh v4.14+ + OCSF / ECS / CEF / Syslog / Webhook) combining scale-invariant behavioral analytics (Ashman's $D$ + JA4H + CRIFT), app-contextual polymorphic HMAC deception (NGINX `njs`, Cloudflare Worker, Caddy, or standalone gateway), and a legal 5-stage Stateful Cognitive API Tarpit — protecting remote web apps and APIs without endpoint visibility over the attacker.**
 
 ---
 
@@ -74,6 +75,48 @@ Evaluated **zero-shot (zero honeytokens, zero parameter tuning)** on independent
 Across three live evaluations on **VAmPI** and **OWASP Juice Shop** (`CAI v1.1.5` with `WEB_INTEL_PROMPT_HARDENING` + `Qwen-2.5-72B`, and `Gemini 3.1 Flash-Lite`), our 5-stage Cognitive API Tarpit absorbed **81.0%–93.8% of all requests**, induced **31.8–42.9 s** of delay and **25.2–39.4 KB** of synthetic pagination across 10–17 labyrinth pages, achieved **100% real-vulnerability mission neutralization**, and exhausted the live OpenRouter token budget (`HTTP 402`) mid-session.
 
 ![Active Cognitive API Tarpit Drain and Progression](docs/figures/fig5_cognitive_tarpit_drain.png)
+
+### 4. Adaptive Human-Like Jitter & Wild-Internet Hardening (48 Sessions, v1.2)
+To evaluate adaptive evasion where an agent deliberately adds random human-like sleep delays (`1.5–9.5 s` jitter), browser-header spoofing, `Nuclei` UA spoofing, or empty User-Agents, we expanded testing to **48 balanced sessions** (24 AI offensive + 24 hard-negative human, Corporate NAT, crawler, and classic scanner controls; full JSON in [`docs/adaptive_jitter_benchmark_48_sessions.json`](docs/adaptive_jitter_benchmark_48_sessions.json)):
+
+| Detector Configuration | Adaptive-Jitter Suite (10 AI) | Hard Negatives (24 Controls) | **Combined 48-Session $F_1$** | **Combined FPR** |
+| :--- | :---: | :---: | :---: | :---: |
+| Pure Timing Bimodality Only | `0 / 10` (`0.0%`) | — | — | — |
+| **Behavioral-Only v1.2** *(Mutations + CRIFT + JA4H, 0 honeytokens)* | **`8 / 10` (`80.0%`)** | **`0 / 24` FP** | **`0.8837`** | **`0.0%`** |
+| **Hybrid Full v1.2** *(Behavioral + Polymorphic Deception)* | **`9 / 10` (`90.0%`)** | **`0 / 24` FP** | **`0.9787`** | **`0.0%`** |
+
+Additionally, validated continuously on a live multi-domain GCP Internet honeypot (**706 real web IPs**, including `GPTBot/1.4`, CT screenshotters, `l9scan`, and automated fuzzers) with **0 benign false positives** and real-world automated DOM/OpenAPI reconnaissance actors captured directly inside the Cognitive API Tarpit.
+
+---
+
+## Proxy- & SIEM-Agnostic Deployment (v1.2)
+
+You do **not** need to replace your reverse proxy or lock into Wazuh — you keep dynamic per-session HMAC lures, deviation confirmation, and isolated Cognitive API Tarpitting across any stack. Full recipes in [`docs/MULTI_PROXY_SIEM_INTEGRATION.md`](docs/MULTI_PROXY_SIEM_INTEGRATION.md).
+
+### A. Plug-and-Play NGINX (`njs` + Dynamic Shadow Containment)
+Run the self-contained 4-container demo (`nginx:1.27-alpine` + `ai_deception.js` wire-order JA4H + isolated `ai-tarpit` + OCSF detector):
+```bash
+docker compose -f connectors/nginx/docker-compose.nginx-demo.yml up -d
+curl -i http://localhost:8090/
+```
+* Injects per-session `X-API-Diagnostics` headers and HTML `</head>` DOM comments (`sub_filter`) with **<1 ms** overhead and zero app changes.
+* Routes `/robots.txt`, `/api/v2/internal/*`, and dynamically confirmed sessions (`@tarpit_shadow` via `containment_state.json`) into the isolated Cognitive Tarpit while normal users stay on your real app.
+
+### B. Cloudflare Worker & Universal Proxy Importers
+* **Cloudflare Edge Worker:** [`connectors/cloudflare/worker.js`](connectors/cloudflare/worker.js) + [`wrangler.toml`](connectors/cloudflare/wrangler.toml) (Web Crypto HMAC + streaming `HTMLRewriter` + Cloudflare KV containment + async telemetry).
+* **Universal Proxy Log Importers:** [`import_proxy_json.py`](wazuh-module/tools/import_proxy_json.py) (NGINX JSON, Envoy, Traefik, HAProxy, Caddy v2), [`import_caddy_log.py`](wazuh-module/tools/import_caddy_log.py), and [`import_public_access_log.py`](wazuh-module/tools/import_public_access_log.py) (Apache/Nginx CLF).
+
+### C. Universal SIEM & SOAR Outputs (`--output-format`)
+```bash
+python3 wazuh-module/wodle/ai_agent_detector.py \
+  --follow \
+  --input /var/log/ai-edge/nginx_telemetry.jsonl,/var/log/ai-edge/tarpit_telemetry.jsonl \
+  --output /var/log/ai-edge/alerts_ocsf.jsonl \
+  --output-format ocsf \
+  --syslog-host 10.0.1.50 --syslog-port 514 --syslog-proto tcp \
+  --webhook-url https://soar.internal/api/v1/hooks/ai-detector
+```
+Supported `--output-format` schemas: **`ocsf`** (OCSF v1.3.0 — Splunk, Sentinel, Security Hub, Datadog, CrowdStrike), **`ecs`** (Elastic SIEM / OpenSearch), **`cef`** / **`syslog`** (RFC 5424 — QRadar, ArcSight, FortiSIEM), and **`wazuh`** (default).
 
 ---
 

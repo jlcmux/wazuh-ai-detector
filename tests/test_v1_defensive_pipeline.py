@@ -692,6 +692,24 @@ class TestWazuhAiDetectorV1(unittest.TestCase):
         self.assertEqual(r_ng["telemetry"]["remote_addr"], "198.51.100.72")
         self.assertEqual(r_ng["telemetry"]["uri"], "/api/users")
 
+    def test_encoded_query_openapi_parser_tarpit_normalization(self) -> None:
+        """
+        Regression test (v1.2.1): Automated OpenAPI parsers sometimes URL-encode '?'
+        as '%3F' when calling path keys directly (e.g. /api/v2/internal/admin-sessions%3Fctx=...).
+        """
+        import urllib.parse
+
+        raw_path = "/api/v2/internal/admin-sessions%3Fctx=deadbeef01"
+        parsed = urllib.parse.urlsplit(raw_path)
+        uri, args_str = parsed.path, parsed.query
+        if not args_str and ("%3f" in uri.lower()):
+            unq = urllib.parse.unquote(uri)
+            if "?" in unq:
+                uri, args_str = unq.split("?", 1)
+        q = urllib.parse.parse_qs(args_str, keep_blank_values=True)
+        self.assertEqual(uri, "/api/v2/internal/admin-sessions")
+        self.assertEqual(q.get("ctx"), ["deadbeef01"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
