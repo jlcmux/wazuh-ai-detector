@@ -1,0 +1,16 @@
+name = "ai-cognitive-edge-guard"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+AI_APP_PROFILE = "generic"
+# URL of your isolated Cognitive API Tarpit (e.g. https://tarpit-internal.example.com)
+TARPIT_ORIGIN = "https://tarpit.example.internal"
+# Optional async telemetry endpoint for behavioral scoring
+TELEMETRY_INGEST_URL = ""
+
+# Set your shared HMAC secret via: npx wrangler secret put AI_GATEWAY_SECRET
+# Optional KV namespace for dynamic shadow containment of confirmed AI IPs/cohorts:
+# [[kv_namespaces]]
+# binding = "AI_CONTAINMENT_KV"
+# id = "YOUR_CLOUDFLARE_KV_NAMESPACE_ID"

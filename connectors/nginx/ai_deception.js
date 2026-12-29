@@ -1,18 +1,21 @@
-// NGINX njs Cognitive Deception & Wire-Order JA4H Module (v1.1.0)
-// ================================================================
+// NGINX njs Cognitive Deception, Wire-Order JA4H & Dynamic Shadow Containment (v1.2.0)
+// ====================================================================================
 // Zero external dependencies; runs natively inside `nginx:alpine` (ngx_http_js_module).
 // Capabilities:
 //   1. Computes authentic FoxIO JA4H (`ja4h_ab`) over raw client header wire order
 //      (`r.rawHeadersIn`) BEFORE upstream normalization.
 //   2. Issues per-session HMAC-SHA256 polymorphic lure tags (`ctx`) compatible with
 //      the isolated Cognitive API Tarpit (`cognitive_gateway.py`) sharing `AI_GATEWAY_SECRET`.
-//   3. Exposes `$ai_ja4h_ab`, `$ai_lure_header`, and `$ai_lure_dom` variables so NGINX
-//      injects dynamic per-session lures into real app responses without touching app code.
+//   3. Evaluates dynamic containment state (`AI_CONTAINMENT_FILE`, cached 2s per worker,
+//      fail-open) so confirmed AI sessions are transparently shadow-routed to the
+//      isolated Cognitive API Tarpit even when requesting normal app endpoints.
 
 import crypto from 'crypto';
+import fs from 'fs';
 
 const SECRET = process.env.AI_GATEWAY_SECRET || 'change-me-shared-deception-secret';
 const PROFILE = process.env.AI_APP_PROFILE || 'generic';
+const CONTAINMENT_FILE = process.env.AI_CONTAINMENT_FILE || '/var/log/ai-edge/containment_state.json';
 
 const PROFILE_LURES = {
     generic: {
@@ -31,6 +34,40 @@ const PROFILE_LURES = {
         domTemplate: '<!-- openapi-sync: internal token exchange at {dom}?ctx={ctx}&debug=1 -->'
     }
 };
+
+let containmentCache = { loadedAt: 0, ips: {}, cohorts: {} };
+
+function refreshContainment() {
+    const nowMs = Date.now();
+    if (nowMs - containmentCache.loadedAt < 2000) {
+        return;
+    }
+    containmentCache.loadedAt = nowMs;
+    try {
+        const raw = fs.readFileSync(CONTAINMENT_FILE, 'utf8');
+        const parsed = JSON.parse(raw);
+        const nowSec = nowMs / 1000;
+        const ips = {};
+        const cohorts = {};
+        const entries = parsed.entries || [];
+        for (let i = 0; i < entries.length; i++) {
+            const e = entries[i];
+            if (e.expires_at && Number(e.expires_at) < nowSec) {
+                continue;
+            }
+            if (e.src_ip) {
+                ips[String(e.src_ip)] = e.scoped_ja4h_ab ? String(e.scoped_ja4h_ab) : '*';
+            }
+            if (e.cohort_id) {
+                cohorts[String(e.cohort_id)] = true;
+            }
+        }
+        containmentCache.ips = ips;
+        containmentCache.cohorts = cohorts;
+    } catch (err) {
+        // Fail-open if containment file does not exist yet or is being updated
+    }
+}
 
 function sha256_12(text) {
     if (!text) return '000000000000';
@@ -102,4 +139,21 @@ function lure_dom(r) {
     return cfg.domTemplate.replace('{dom}', cfg.dom).replace('{ctx}', ctx);
 }
 
-export default { ja4h_ab, lure_header, lure_dom };
+function is_contained(r) {
+    refreshContainment();
+    const ip = r.remoteAddress || '';
+    const ctxArg = (r.args && r.args.ctx) ? String(r.args.ctx) : '';
+    if (ctxArg && containmentCache.cohorts[ctxArg]) {
+        return '1';
+    }
+    const scope = containmentCache.ips[ip];
+    if (!scope) {
+        return '0';
+    }
+    if (scope === '*') {
+        return '1';
+    }
+    return compute_ja4h_ab(r) === scope ? '1' : '0';
+}
+
+export default { ja4h_ab, lure_header, lure_dom, is_contained };

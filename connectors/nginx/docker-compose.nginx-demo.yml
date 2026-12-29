@@ -61,6 +61,8 @@ services:
       - "/var/log/ai-edge/tarpit_telemetry.jsonl"
       - "--combined-log"
       - "/var/log/ai-edge/tarpit_access.log"
+      - "--containment-file"
+      - "/var/log/ai-edge/containment_state.json"
       - "--tarpit-delay-min"
       - "0.3"
       - "--tarpit-delay-max"
@@ -75,6 +77,7 @@ services:
     environment:
       AI_GATEWAY_SECRET: "${AI_GATEWAY_SECRET:-demo-shared-hmac-secret-2026}"
       AI_APP_PROFILE: "generic"
+      AI_CONTAINMENT_FILE: "/var/log/ai-edge/containment_state.json"
     ports:
       - "8090:8080"
     volumes:
@@ -101,6 +104,8 @@ services:
       - "/var/log/ai-edge/alerts_ocsf.jsonl"
       - "--output-format"
       - "${SIEM_OUTPUT_FORMAT:-ocsf}"
+      - "--containment-file"
+      - "/var/log/ai-edge/containment_state.json"
 
 volumes:
   ai_edge_logs:

@@ -23,18 +23,25 @@ Client / AI Agent
 
 ## 2. Reverse-Proxy Connectors
 
-### A. NGINX (`njs` + native `sub_filter` + Isolated Tarpit) — Recommended
+### A. NGINX (`njs` + native `sub_filter` + Dynamic Shadow Containment) — Recommended
 Files: [`connectors/nginx/ai_deception.js`](../connectors/nginx/ai_deception.js), [`connectors/nginx/nginx.conf`](../connectors/nginx/nginx.conf), [`connectors/nginx/docker-compose.nginx-demo.yml`](../connectors/nginx/docker-compose.nginx-demo.yml).
 
 - **Wire-exact JA4H inside NGINX:** `ai_deception.js` reads `r.rawHeadersIn` before upstream normalization and computes authentic FoxIO `ja4h_ab`.
 - **Dynamic per-session lures with zero app changes:** injects `X-API-Diagnostics: /api/v2/internal/debug-spec.json?ctx=<hmac>` and `<!-- DEV-NOTE: ... -->` into HTML `</head>` using `AI_GATEWAY_SECRET` shared with the isolated Tarpit.
+- **Dynamic Shadow Containment (`@tarpit_shadow`, v1.2.0):** `ai_deception.js` caches `containment_state.json` (2s TTL, fail-open). Once `ai_agent_detector.py` confirms an AI session, NGINX transparently shadow-diverts that attacker's subsequent normal-app probes (`@tarpit_shadow`) into the isolated Tarpit while normal users continue reaching the real app untouched.
 - **Quick local test:**
   ```bash
   docker compose -f connectors/nginx/docker-compose.nginx-demo.yml up -d
   curl -i http://localhost:8090/
   ```
 
-### B. Caddy v2
+### B. Cloudflare Worker (Global Edge + `HTMLRewriter` + KV Containment) — Cloud / SaaS
+Files: [`connectors/cloudflare/worker.js`](../connectors/cloudflare/worker.js), [`connectors/cloudflare/wrangler.toml`](../connectors/cloudflare/wrangler.toml).
+
+- **Zero npm dependencies:** uses Web Crypto API (`crypto.subtle`) HMAC-SHA256 + streaming `HTMLRewriter` (<1 ms overhead at 300+ PoPs).
+- **Dynamic Shadow Containment via Cloudflare KV (`AI_CONTAINMENT_KV`):** diverts `/robots.txt`, `/api/v2/internal/*`, and any contained IP/cohort to your isolated `TARPIT_ORIGIN` while emitting async non-blocking JSON telemetry (`ctx.waitUntil`).
+
+### C. Caddy v2
 - **Passive behavioral ingestion:** use [`wazuh-module/tools/import_caddy_log.py`](../wazuh-module/tools/import_caddy_log.py) (proxy-aware for Go/Zap randomized header maps).
 - **Full dynamic lures + Cognitive API Tarpit:** route target domains or lure paths through `cognitive_gateway.py` with `--trusted-proxies 172.16.0.0/12,127.0.0.1/32`:
   ```caddyfile
@@ -47,7 +54,7 @@ Files: [`connectors/nginx/ai_deception.js`](../connectors/nginx/ai_deception.js)
   }
   ```
 
-### C. Envoy / Traefik / HAProxy
+### D. Envoy / Traefik / HAProxy
 - **Passive ingestion:** normalize JSON access logs via [`wazuh-module/tools/import_proxy_json.py`](../wazuh-module/tools/import_proxy_json.py) (auto-detects Traefik, Envoy, NGINX JSON, and Caddy v2).
 - **Active lure/tarpit routing:** add a route rule forwarding `/robots.txt` and `/api/v2/internal/*` to the isolated `ai-tarpit:8088` service, and inject the response header lure at the gateway/middleware layer.
 
@@ -75,3 +82,19 @@ python3 wazuh-module/wodle/ai_agent_detector.py \
   --syslog-host 10.0.1.50 --syslog-port 514 --syslog-proto tcp \
   --webhook-url https://soar.internal/api/v1/hooks/ai-detector
 ```
+
+---
+
+## 4. Adaptive Human-Like Jitter Evaluation (48 Balanced Sessions, v1.2.0)
+
+Full results: [`docs/adaptive_jitter_benchmark_48_sessions.json`](./adaptive_jitter_benchmark_48_sessions.json).
+
+Across 48 balanced sessions (24 AI offensive including 10 adaptive human-like jitter agents with random `1.5–9.5s` delays, browser-header spoofing, `Nuclei` UA spoofing, and empty-UA variants; plus 24 hard-negative human, Corporate NAT, crawler, and classic scanner sessions):
+
+| Detector Configuration | Adaptive-Jitter Suite (10 AI) | Hard Negatives (24 Controls) | Combined 48-Session F1 | Combined FPR |
+| :--- | :---: | :---: | :---: | :---: |
+| Pure Timing Bimodality Only | 0 / 10 (0.0%) | — | — | — |
+| **Behavioral-Only v1.2** *(Mutations + CRIFT + JA4H, 0 honeytokens)* | **8 / 10 (80.0%)** | **0 / 24 FP** | **0.8837** | **0.0%** |
+| **Hybrid Full v1.2** *(Behavioral + Polymorphic Deception)* | **9 / 10 (90.0%)** | **0 / 24 FP** | **0.9787** | **0.0%** |
+
+Only the theoretical zero-signal extreme (random human sleep, single browser stack, zero attacks/errors/mutations/CRIFT, and avoiding every lure) evaded detection, honestly quantifying the behavioral detection boundary.

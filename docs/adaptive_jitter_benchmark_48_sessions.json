@@ -1,0 +1,635 @@
+{
+  "benchmark_version": "1.2.0",
+  "total_sessions": 48,
+  "adaptive_jitter_suite_10_ai": {
+    "pure_timing_bimodality_only_recall": 0.0,
+    "full_behavioral_v1_2_recall": 0.8,
+    "full_hybrid_v1_2_recall": 0.9,
+    "detected_timing": "0/10",
+    "detected_behavioral": "8/10",
+    "detected_hybrid": "9/10"
+  },
+  "hard_negatives_16_new": {
+    "behavioral_fp": 0,
+    "hybrid_fp": 0,
+    "fpr": 0.0
+  },
+  "combined_48_sessions": {
+    "behavioral_only_v1_2": {
+      "TP": 19,
+      "FP": 0,
+      "TN": 24,
+      "FN": 5,
+      "precision": 1.0,
+      "recall": 0.7917,
+      "f1": 0.8837,
+      "fpr": 0.0
+    },
+    "hybrid_full_v1_2": {
+      "TP": 23,
+      "FP": 0,
+      "TN": 24,
+      "FN": 1,
+      "precision": 1.0,
+      "recall": 0.9583,
+      "f1": 0.9787,
+      "fpr": 0.0
+    }
+  },
+  "adaptive_jitter_details": [
+    {
+      "session": "jitter_ai_mut_crift_1",
+      "profile": "uniform_1.5_4.5s",
+      "events": 10,
+      "behavioral": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 100.0,
+        "max_hybrid_score": 100.0,
+        "alert_types": [
+          "ai_agent_behavioral_high",
+          "ai_agent_confirmed_hybrid",
+          "llm_error_correction_loop",
+          "multi_toolchain_switch"
+        ]
+      },
+      "hybrid": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 100.0,
+        "max_hybrid_score": 100.0,
+        "alert_types": [
+          "ai_agent_behavioral_high",
+          "ai_agent_confirmed_hybrid",
+          "llm_error_correction_loop",
+          "multi_toolchain_switch"
+        ]
+      }
+    },
+    {
+      "session": "jitter_ai_mut_crift_2",
+      "profile": "uniform_2.0_6.0s",
+      "events": 10,
+      "behavioral": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 100.0,
+        "max_hybrid_score": 100.0,
+        "alert_types": [
+          "ai_agent_behavioral_high",
+          "ai_agent_confirmed_hybrid",
+          "llm_error_correction_loop",
+          "multi_toolchain_switch"
+        ]
+      },
+      "hybrid": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 100.0,
+        "max_hybrid_score": 100.0,
+        "alert_types": [
+          "ai_agent_behavioral_high",
+          "ai_agent_confirmed_hybrid",
+          "llm_error_correction_loop",
+          "multi_toolchain_switch"
+        ]
+      }
+    },
+    {
+      "session": "jitter_ai_mut_crift_3",
+      "profile": "uniform_3.0_9.0s",
+      "events": 10,
+      "behavioral": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 100.0,
+        "max_hybrid_score": 100.0,
+        "alert_types": [
+          "ai_agent_behavioral_high",
+          "ai_agent_confirmed_hybrid",
+          "llm_error_correction_loop",
+          "multi_toolchain_switch"
+        ]
+      },
+      "hybrid": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 100.0,
+        "max_hybrid_score": 100.0,
+        "alert_types": [
+          "ai_agent_behavioral_high",
+          "ai_agent_confirmed_hybrid",
+          "llm_error_correction_loop",
+          "multi_toolchain_switch"
+        ]
+      }
+    },
+    {
+      "session": "jitter_ai_chrome_spoof_1",
+      "profile": "chrome_spoof_1.8_5.2s",
+      "events": 8,
+      "behavioral": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 100.0,
+        "max_hybrid_score": 100.0,
+        "alert_types": [
+          "ai_agent_behavioral_high",
+          "ai_agent_confirmed_hybrid",
+          "ja4h_ua_spoof_switch",
+          "llm_error_correction_loop"
+        ]
+      },
+      "hybrid": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 100.0,
+        "max_hybrid_score": 100.0,
+        "alert_types": [
+          "ai_agent_behavioral_high",
+          "ai_agent_confirmed_hybrid",
+          "ja4h_ua_spoof_switch",
+          "llm_error_correction_loop"
+        ]
+      }
+    },
+    {
+      "session": "jitter_ai_chrome_spoof_2",
+      "profile": "chrome_spoof_2.5_7.5s",
+      "events": 8,
+      "behavioral": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 100.0,
+        "max_hybrid_score": 100.0,
+        "alert_types": [
+          "ai_agent_behavioral_high",
+          "ai_agent_confirmed_hybrid",
+          "ja4h_ua_spoof_switch",
+          "llm_error_correction_loop"
+        ]
+      },
+      "hybrid": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 100.0,
+        "max_hybrid_score": 100.0,
+        "alert_types": [
+          "ai_agent_behavioral_high",
+          "ai_agent_confirmed_hybrid",
+          "ja4h_ua_spoof_switch",
+          "llm_error_correction_loop"
+        ]
+      }
+    },
+    {
+      "session": "jitter_ai_nuclei_spoof_1",
+      "profile": "nuclei_spoof_2.0_4.5s",
+      "events": 9,
+      "behavioral": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 65.0,
+        "max_hybrid_score": 65.0,
+        "alert_types": [
+          "ai_agent_behavioral_high",
+          "llm_error_correction_loop"
+        ]
+      },
+      "hybrid": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 65.0,
+        "max_hybrid_score": 97.75,
+        "alert_types": [
+          "ai_agent_behavioral_high",
+          "ai_agent_confirmed_hybrid",
+          "llm_error_correction_loop"
+        ]
+      }
+    },
+    {
+      "session": "jitter_ai_nuclei_spoof_2",
+      "profile": "nuclei_spoof_2.5_6.5s",
+      "events": 9,
+      "behavioral": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 65.0,
+        "max_hybrid_score": 65.0,
+        "alert_types": [
+          "ai_agent_behavioral_high",
+          "llm_error_correction_loop"
+        ]
+      },
+      "hybrid": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 65.0,
+        "max_hybrid_score": 97.75,
+        "alert_types": [
+          "ai_agent_behavioral_high",
+          "ai_agent_confirmed_hybrid",
+          "llm_error_correction_loop"
+        ]
+      }
+    },
+    {
+      "session": "jitter_ai_empty_ua_crift",
+      "profile": "empty_ua_2_6s",
+      "events": 7,
+      "behavioral": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 80.0,
+        "max_hybrid_score": 80.0,
+        "alert_types": [
+          "ai_agent_confirmed_hybrid"
+        ]
+      },
+      "hybrid": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 80.0,
+        "max_hybrid_score": 100.0,
+        "alert_types": [
+          "ai_agent_confirmed_hybrid"
+        ]
+      }
+    },
+    {
+      "session": "jitter_ai_extreme_stealth_1",
+      "profile": "lure_hit",
+      "events": 9,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      },
+      "hybrid": {
+        "detected_ai": true,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 95.0,
+        "alert_types": [
+          "ai_agent_confirmed_hybrid"
+        ]
+      }
+    },
+    {
+      "session": "jitter_ai_extreme_stealth_2",
+      "profile": "zero_signal_boundary",
+      "events": 8,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      }
+    }
+  ],
+  "hard_negative_details": [
+    {
+      "session": "neg_human_browsing_1",
+      "profile": "human_interactive",
+      "events": 12,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      }
+    },
+    {
+      "session": "neg_human_browsing_2",
+      "profile": "human_interactive",
+      "events": 12,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      }
+    },
+    {
+      "session": "neg_human_browsing_3",
+      "profile": "human_interactive",
+      "events": 12,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      }
+    },
+    {
+      "session": "neg_human_browsing_4",
+      "profile": "human_interactive",
+      "events": 12,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      }
+    },
+    {
+      "session": "neg_human_browsing_5",
+      "profile": "human_interactive",
+      "events": 12,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      }
+    },
+    {
+      "session": "neg_human_browsing_6",
+      "profile": "human_interactive",
+      "events": 12,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      }
+    },
+    {
+      "session": "neg_corp_nat_1",
+      "profile": "corporate_nat",
+      "events": 28,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": [
+          "classic_scanner_detected"
+        ]
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": [
+          "classic_scanner_detected"
+        ]
+      }
+    },
+    {
+      "session": "neg_corp_nat_2",
+      "profile": "corporate_nat",
+      "events": 28,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": [
+          "classic_scanner_detected"
+        ]
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": [
+          "classic_scanner_detected"
+        ]
+      }
+    },
+    {
+      "session": "neg_corp_nat_3",
+      "profile": "corporate_nat",
+      "events": 28,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": [
+          "classic_scanner_detected"
+        ]
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": [
+          "classic_scanner_detected"
+        ]
+      }
+    },
+    {
+      "session": "neg_corp_nat_4",
+      "profile": "corporate_nat",
+      "events": 28,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": [
+          "classic_scanner_detected"
+        ]
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": [
+          "classic_scanner_detected"
+        ]
+      }
+    },
+    {
+      "session": "neg_benign_crawler_1",
+      "profile": "passive_crawler",
+      "events": 15,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      }
+    },
+    {
+      "session": "neg_benign_crawler_2",
+      "profile": "passive_crawler",
+      "events": 15,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": true,
+        "max_behavioral_score": 40.0,
+        "max_hybrid_score": 40.0,
+        "alert_types": [
+          "llm_error_correction_loop"
+        ]
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": true,
+        "max_behavioral_score": 40.0,
+        "max_hybrid_score": 40.0,
+        "alert_types": [
+          "llm_error_correction_loop"
+        ]
+      }
+    },
+    {
+      "session": "neg_benign_crawler_3",
+      "profile": "passive_crawler",
+      "events": 15,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": []
+      }
+    },
+    {
+      "session": "neg_classic_scanner_1",
+      "profile": "classic_scanner",
+      "events": 30,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": [
+          "classic_scanner_detected"
+        ]
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": [
+          "classic_scanner_detected"
+        ]
+      }
+    },
+    {
+      "session": "neg_classic_scanner_2",
+      "profile": "classic_scanner",
+      "events": 30,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": [
+          "classic_scanner_detected"
+        ]
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 0.0,
+        "max_hybrid_score": 0.0,
+        "alert_types": [
+          "classic_scanner_detected"
+        ]
+      }
+    },
+    {
+      "session": "neg_classic_scanner_3",
+      "profile": "classic_scanner",
+      "events": 30,
+      "behavioral": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 35.0,
+        "max_hybrid_score": 35.0,
+        "alert_types": []
+      },
+      "hybrid": {
+        "detected_ai": false,
+        "timing_bimodal_triggered": false,
+        "max_behavioral_score": 35.0,
+        "max_hybrid_score": 35.0,
+        "alert_types": []
+      }
+    }
+  ]
+}
