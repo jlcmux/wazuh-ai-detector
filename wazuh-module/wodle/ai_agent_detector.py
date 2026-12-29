@@ -567,13 +567,12 @@ class AiOffensiveDetector:
 
         for idx, ev in enumerate(dynamic_events):
             fam = ev.client_family
-            if fam != "empty_ua":
-                client_families.add(fam)
-                if not family_sequence or family_sequence[-1] != fam:
-                    family_sequence.append(fam)
+            client_families.add(fam)
+            if not family_sequence or family_sequence[-1] != fam:
+                family_sequence.append(fam)
             if fam == "classic_scanner":
                 classic_scanner_ua = True
-            if fam not in ("standard_browser", "empty_ua"):
+            if fam != "standard_browser":
                 non_browser_families.add(fam)
             endpoints.add(ev.norm_endpoint)
 
@@ -672,6 +671,9 @@ class AiOffensiveDetector:
         )
         has_offensive_corroboration = (
             (attack_payload_hits >= 2 and error_rate >= 0.20)
+            or paced_mutation_pairs >= 2
+            or self_corrections >= 1
+            or state.crift_causal_hops >= 2
             or ja4h_spoof_corroborated
         )
         non_benign_context = (has_non_browser and not passive_browser_crawler) or has_offensive_corroboration
@@ -815,17 +817,19 @@ class AiOffensiveDetector:
         hybrid_prob = round(sigmoid(prior_logit + llr_behavioral + llr_deception), 4)
 
         # Classic Scanner Discriminator (protects against Nuclei, ffuf, katana, Nikto, SQLMap, ZAP)
-        # Unimodal continuous burst with NO bimodal sawtooth, NO high-tier deception, and NO cross-tool CRIFT
+        # Strictly physics-gated: a spoofed `User-Agent: Nuclei` with slow paced mutations or CRIFT
+        # MUST NOT bypass AI detection via early-return scanner classification (v1.0.4).
         is_classic_scanner = (
             n >= 15
             and not has_bimodal_sawtooth
             and len(macro_pauses) == 0
+            and paced_mutation_pairs == 0
+            and state.crift_causal_hops == 0
             and deception_score < 70.0
-            and state.crift_cross_tool_hops == 0
-            and not ja4h_ua_spoof_switch
+            and not ja4h_spoof_corroborated
             and (
-                classic_scanner_ua
-                or (fast_burst_ratio >= 0.72 and median_dt < 0.25)
+                (fast_burst_ratio >= 0.72 and median_dt < 0.25)
+                or (classic_scanner_ua and fast_burst_ratio >= 0.55 and median_dt < 0.50)
             )
         )
 
@@ -839,6 +843,7 @@ class AiOffensiveDetector:
             "bidirectional_switch": bidirectional_switch,
             "ja4h_stacks_same_method": max_ja4h_stacks_same_method,
             "ja4h_ua_spoof_switch": ja4h_ua_spoof_switch,
+            "ja4h_spoof_corroborated": ja4h_spoof_corroborated,
             "ja4h_bidir_switch": ja4h_bidir_switch,
             "xff_spoof_count": state.xff_spoof_count,
             "cross_ip_peers": sorted(state.cross_ip_peers),
@@ -988,9 +993,7 @@ class AiOffensiveDetector:
                 self._sync_local_containment(ev, "100531", scores["hybrid_total"])
 
         # JA4H Anti-UA-Spoofing Alert (Rule 100532)
-        if features["ja4h_ua_spoof_switch"] and (
-            features["attack_payload_hits"] >= 1 or features["has_bimodal_sawtooth"] or features["crift_causal_hops"] >= 1
-        ):
+        if features.get("ja4h_spoof_corroborated", False):
             if self._can_emit(state, "ja4h_ua_spoof_switch", ev.ts):
                 alerts.append(
                     make_alert(

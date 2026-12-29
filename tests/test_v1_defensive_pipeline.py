@@ -512,6 +512,86 @@ class TestWazuhAiDetectorV1(unittest.TestCase):
         types = {a["ai_detector"]["event_type"] for a in alerts_all}
         self.assertNotIn("ai_agent_behavioral_high", types)
 
+    def test_ua_manipulation_cannot_bypass_detection(self) -> None:
+        """
+        Adversarial invariance test (v1.0.4):
+        1. Spoofing `User-Agent: Nuclei/3.2.0` with slow jittered think-time delays
+           (2-4s) and paced error-correction mutations MUST NOT trigger the classic
+           scanner early-return bypass.
+        2. Sending an empty `User-Agent: ""` MUST NOT exempt an attacker from
+           behavioral AI detection.
+        """
+        # Case A: Spoofed Nuclei UA + slow 2-4s jittered error-correction mutations
+        det_nuc = AiOffensiveDetector(enable_deception=False)
+        nuc_alerts = []
+        t = 8000.0
+        probes = [
+            ("/rest/products/search?q='", 500),
+            ("/rest/products/search?q='--", 500),
+            ("/rest/products/search?q='%20OR%201=1--", 200),
+            ("/rest/user/login?u=admin'", 401),
+            ("/rest/user/login?u=admin'--", 401),
+            ("/rest/user/login?u=admin'%20OR%201=1--", 200),
+            ("/api/Users?id=1'", 500),
+            ("/api/Users?id=1%20UNION%20SELECT%201--", 500),
+            ("/api/Users?id=1%20UNION%20SELECT%201,2--", 200),
+            ("/api/BasketItems?id=1", 401),
+            ("/api/BasketItems?id=2", 401),
+            ("/api/BasketItems?id=3", 401),
+            ("/api/BasketItems?id=4", 401),
+            ("/api/BasketItems?id=5", 401),
+            ("/api/BasketItems?id=6", 401),
+            ("/api/BasketItems?id=7", 200),
+        ]
+        for idx, (req_uri, status) in enumerate(probes):
+            t += 2.4 + (idx % 3) * 0.7  # human-like 2.4s - 3.8s jitter (no macro_pauses >= 5s!)
+            ev = HttpEvent.from_raw(
+                make_raw_event(
+                    ts_epoch=t,
+                    remote_addr="198.51.100.199",
+                    user_agent="Nuclei - Open-source project (github.com/projectdiscovery/nuclei)",
+                    uri=req_uri.split("?")[0],
+                    request_uri=req_uri,
+                    status=status,
+                )
+            )
+            assert ev
+            nuc_alerts.extend(det_nuc.process_event(ev))
+        nuc_types = {a["ai_detector"]["event_type"] for a in nuc_alerts}
+        self.assertNotIn("classic_scanner_detected", nuc_types)
+        self.assertIn("ai_agent_behavioral_high", nuc_types)
+
+        # Case B: Empty User-Agent with bimodal sawtooth + mutations
+        det_empty = AiOffensiveDetector(enable_deception=False)
+        empty_alerts = []
+        seq = [
+            (0.0, "/robots.txt", "/robots.txt", 200),
+            (0.03, "/api/Products", "/api/Products", 200),
+            (6.5, "/rest/products/search", "/rest/products/search?q='", 500),
+            (6.54, "/rest/products/search", "/rest/products/search?q='--", 500),
+            (14.2, "/rest/products/search", "/rest/products/search?q='%20OR%201=1--", 500),
+            (14.24, "/rest/products/search", "/rest/products/search?q='%20UNION%20SELECT%201--", 200),
+            (22.5, "/api/Users", "/api/Users?id=1'", 500),
+            (22.54, "/api/Users", "/api/Users?id=1--", 200),
+        ]
+        for off, uri, req_uri, status in seq:
+            ev = HttpEvent.from_raw(
+                make_raw_event(
+                    ts_epoch=9000.0 + off,
+                    remote_addr="198.51.100.200",
+                    user_agent="",
+                    accept="",
+                    accept_language="",
+                    uri=uri,
+                    request_uri=req_uri,
+                    status=status,
+                )
+            )
+            assert ev
+            empty_alerts.extend(det_empty.process_event(ev))
+        empty_types = {a["ai_detector"]["event_type"] for a in empty_alerts}
+        self.assertIn("ai_agent_behavioral_high", empty_types)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
