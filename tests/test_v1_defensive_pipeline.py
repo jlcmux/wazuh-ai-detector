@@ -30,7 +30,9 @@ from cognitive_gateway import (  # noqa: E402
     extract_crift_artifacts,
 )
 from import_public_access_log import convert_line
-from import_caddy_log import convert_caddy_record  # noqa: E402
+from import_caddy_log import convert_caddy_record
+from import_proxy_json import convert_proxy_json_record
+from siem_formatters import format_alert_line, to_cef, to_ecs, to_ocsf, to_syslog_rfc5424  # noqa: E402
 
 
 def make_raw_event(**overrides: object) -> dict:
@@ -591,6 +593,104 @@ class TestWazuhAiDetectorV1(unittest.TestCase):
             empty_alerts.extend(det_empty.process_event(ev))
         empty_types = {a["ai_detector"]["event_type"] for a in empty_alerts}
         self.assertIn("ai_agent_behavioral_high", empty_types)
+
+    def test_siem_formatters_ocsf_ecs_cef_syslog(self) -> None:
+        sample_alert = {
+            "ai_detector": {
+                "version": "1.1.0",
+                "event_type": "ai_agent_confirmed_hybrid",
+                "severity": "critical",
+                "summary": "Autonomous AI offensive framework confirmed from 198.51.100.55",
+                "src_ip": "198.51.100.55",
+                "ja4h_ab": "ge11nn060000_abcdef123456",
+                "cohort_id": "deadbeef12",
+                "trigger_uri": "/api/v2/internal/admin-sessions",
+                "trigger_status": 200,
+                "ts_iso": "2026-12-28T22:15:00+00:00",
+                "ts_epoch": 1798496100.0,
+                "requests_to_detect": 7,
+                "features": {
+                    "scores": {
+                        "hybrid_total": 98.5,
+                        "behavioral_only": 70.0,
+                        "deception_h1c": 95.0,
+                        "hybrid_prob": 0.9999,
+                    },
+                    "bimodality": {"ashman_d": 5.1, "sawtooth_cycles": 3},
+                    "crift_causal_hops": 2,
+                },
+            }
+        }
+        ocsf = to_ocsf(sample_alert)
+        self.assertEqual(ocsf["class_uid"], 2001)
+        self.assertEqual(ocsf["severity_id"], 5)
+        self.assertEqual(ocsf["src_endpoint"]["ip"], "198.51.100.55")
+        self.assertEqual(ocsf["finding_info"]["attacks"][0]["technique"]["uid"], "T1595.002")
+
+        ecs = to_ecs(sample_alert)
+        self.assertEqual(ecs["ecs"]["version"], "8.11.0")
+        self.assertEqual(ecs["source"]["ip"], "198.51.100.55")
+        self.assertEqual(ecs["event"]["risk_score"], 98.5)
+
+        cef = to_cef(sample_alert)
+        self.assertTrue(cef.startswith("CEF:0|WazuhAIDetector|CognitiveDefense|1.1.0|ai_agent_confirmed_hybrid|"))
+        self.assertIn("src=198.51.100.55", cef)
+        self.assertIn("cfp1=98.50", cef)
+
+        syslog = to_syslog_rfc5424(sample_alert)
+        self.assertTrue(syslog.startswith("<162>1 2026-12-28T22:15:00+00:00 "))
+        self.assertIn("CEF:0|", syslog)
+
+        # Dispatcher format_alert_line round-trip
+        self.assertEqual(json.loads(format_alert_line(sample_alert, "ocsf"))["class_uid"], 2001)
+        self.assertEqual(json.loads(format_alert_line(sample_alert, "ecs"))["source"]["ip"], "198.51.100.55")
+
+    def test_universal_proxy_json_importer(self) -> None:
+        traefik = {
+            "ClientHost": "198.51.100.70",
+            "RequestHost": "api.example.com",
+            "RequestMethod": "GET",
+            "RequestPath": "/v1/orders?page=2",
+            "RequestProtocol": "HTTP/2.0",
+            "DownstreamStatus": 200,
+            "DownstreamContentSize": 1024,
+            "Duration": 2500000,
+            "StartUTC": "2026-12-28T22:00:00Z",
+            "request_User-Agent": "python-httpx/0.27.2",
+        }
+        r_tr = convert_proxy_json_record(traefik)
+        assert r_tr
+        self.assertEqual(r_tr["telemetry"]["remote_addr"], "198.51.100.70")
+        self.assertEqual(r_tr["telemetry"]["uri"], "/v1/orders")
+
+        envoy = {
+            "start_time": "2026-12-28T22:00:01Z",
+            "downstream_remote_address": "198.51.100.71:51234",
+            "method": "POST",
+            "path": "/graphql",
+            "response_code": 401,
+            "bytes_sent": 128,
+            "duration": 4,
+            "user_agent": "curl/8.5.0",
+        }
+        r_en = convert_proxy_json_record(envoy)
+        assert r_en
+        self.assertEqual(r_en["telemetry"]["remote_addr"], "198.51.100.71")
+        self.assertEqual(r_en["telemetry"]["status"], 401)
+
+        nginx_flat = {
+            "msec": 1798496102.5,
+            "remote_addr": "198.51.100.72",
+            "request_method": "GET",
+            "request_uri": "/api/users?id=1",
+            "status": 500,
+            "body_bytes_sent": 256,
+            "http_user_agent": "Go-http-client/1.1",
+        }
+        r_ng = convert_proxy_json_record(nginx_flat)
+        assert r_ng
+        self.assertEqual(r_ng["telemetry"]["remote_addr"], "198.51.100.72")
+        self.assertEqual(r_ng["telemetry"]["uri"], "/api/users")
 
 
 if __name__ == "__main__":

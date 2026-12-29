@@ -49,6 +49,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Set, Tuple
 
+try:
+    from siem_formatters import SUPPORTED_FORMATS, SiemAlertDispatcher
+except ImportError:  # pragma: no cover - package relative fallback
+    from .siem_formatters import SUPPORTED_FORMATS, SiemAlertDispatcher
+
 
 ERROR_STATUSES = {400, 401, 403, 404, 405, 406, 422, 428, 429, 500, 502, 503}
 
@@ -1074,31 +1079,47 @@ class AiOffensiveDetector:
         return alerts
 
 
-def follow_file(input_path: Path, output_path: Path, detector: AiOffensiveDetector) -> None:
+def follow_file(
+    input_path: Path,
+    output_path: Path,
+    detector: AiOffensiveDetector,
+    dispatcher: Optional[SiemAlertDispatcher] = None,
+) -> None:
+    disp = dispatcher or SiemAlertDispatcher("wazuh")
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.touch(exist_ok=True)
+    input_paths = [Path(p.strip()) for p in str(input_path).split(",") if p.strip()]
 
-    print(f"[ai_agent_detector v1.0.0] Live mode: {input_path} -> {output_path}", flush=True)
+    print(
+        f"[ai_agent_detector v1.1.0] Live mode: {[str(p) for p in input_paths]} -> {output_path} "
+        f"(format={disp.output_format})",
+        flush=True,
+    )
 
-    while not input_path.exists():
-        time.sleep(0.5)
+    handles: Dict[Path, Tuple[Any, int]] = {}
+    while True:
+        any_read = False
+        for p in input_paths:
+            if p not in handles:
+                if not p.exists():
+                    continue
+                fh = p.open("r", encoding="utf-8", errors="replace")
+                handles[p] = (fh, os.fstat(fh.fileno()).st_ino)
 
-    with input_path.open("r", encoding="utf-8", errors="replace") as fin:
-        current_inode = os.fstat(fin.fileno()).st_ino
-        while True:
-            line = fin.readline()
+            fh, cur_ino = handles[p]
+            line = fh.readline()
             if not line:
                 try:
-                    st = input_path.stat()
-                    if st.st_ino != current_inode or st.st_size < fin.tell():
-                        fin.close()
-                        fin = input_path.open("r", encoding="utf-8", errors="replace")
-                        current_inode = os.fstat(fin.fileno()).st_ino
+                    st = p.stat()
+                    if st.st_ino != cur_ino or st.st_size < fh.tell():
+                        fh.close()
+                        fh = p.open("r", encoding="utf-8", errors="replace")
+                        handles[p] = (fh, os.fstat(fh.fileno()).st_ino)
                 except FileNotFoundError:
                     pass
-                time.sleep(0.2)
                 continue
 
+            any_read = True
             line = line.strip()
             if not line:
                 continue
@@ -1115,41 +1136,61 @@ def follow_file(input_path: Path, output_path: Path, detector: AiOffensiveDetect
             if alerts:
                 with output_path.open("a", encoding="utf-8") as fout:
                     for a in alerts:
-                        fout.write(json.dumps(a, ensure_ascii=False) + "\n")
+                        fout.write(disp.format_line(a) + "\n")
+                        disp.dispatch_network(a)
                         print(
-                            f"[ALERT] {a['ai_detector']['event_type']} | ip={ev.src_ip} | {a['ai_detector']['summary']}",
+                            f"[ALERT:{disp.output_format}] {a['ai_detector']['event_type']} | ip={ev.src_ip} | {a['ai_detector']['summary']}",
                             flush=True,
                         )
+        if not any_read:
+            time.sleep(0.2)
 
 
-def replay_file(input_path: Path, output_path: Optional[Path], detector: AiOffensiveDetector) -> None:
+def replay_file(
+    input_path: Path,
+    output_path: Optional[Path],
+    detector: AiOffensiveDetector,
+    dispatcher: Optional[SiemAlertDispatcher] = None,
+) -> None:
+    disp = dispatcher or SiemAlertDispatcher("wazuh")
     all_alerts: List[Dict[str, Any]] = []
     total_lines = 0
+    input_paths = [Path(p.strip()) for p in str(input_path).split(",") if p.strip()]
 
-    with input_path.open("r", encoding="utf-8", errors="replace") as fin:
-        for line in fin:
-            line = line.strip()
-            if not line:
-                continue
-            total_lines += 1
-            try:
-                raw = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            ev = HttpEvent.from_raw(raw, trust_xff=detector.trust_xff)
-            if not ev:
-                continue
-            all_alerts.extend(detector.process_event(ev))
+    raw_events: List[Tuple[float, HttpEvent]] = []
+    for p in input_paths:
+        with p.open("r", encoding="utf-8", errors="replace") as fin:
+            for line in fin:
+                line = line.strip()
+                if not line:
+                    continue
+                total_lines += 1
+                try:
+                    raw = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                ev = HttpEvent.from_raw(raw, trust_xff=detector.trust_xff)
+                if not ev:
+                    continue
+                raw_events.append((ev.ts, ev))
+
+    if len(input_paths) > 1:
+        raw_events.sort(key=lambda pair: pair[0])
+
+    for _, ev in raw_events:
+        all_alerts.extend(detector.process_event(ev))
 
     if output_path:
         output_path.parent.mkdir(parents=True, exist_ok=True)
         with output_path.open("w", encoding="utf-8") as fout:
             for a in all_alerts:
-                fout.write(json.dumps(a, ensure_ascii=False) + "\n")
+                fout.write(disp.format_line(a) + "\n")
+                disp.dispatch_network(a)
 
     summary = {
         "input_file": str(input_path),
-        "detector_version": "1.0.0",
+        "detector_version": "1.1.0",
+        "output_format": disp.output_format,
         "total_events_processed": total_lines,
         "total_alerts": len(all_alerts),
         "alerts_by_type": defaultdict(int),
@@ -1174,13 +1215,23 @@ def replay_file(input_path: Path, output_path: Optional[Path], detector: AiOffen
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Wazuh AI Offensive Framework Detector v1.0.0")
+    parser = argparse.ArgumentParser(description="SIEM-Agnostic AI Offensive Framework Detector v1.1.0")
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--follow", action="store_true", help="Live streaming mode for Wazuh")
+    mode.add_argument("--follow", action="store_true", help="Live streaming mode (supports comma-separated inputs)")
     mode.add_argument("--replay", action="store_true", help="Offline deterministic replay for evaluation")
 
-    parser.add_argument("--input", required=True, type=Path, help="Input JSONL telemetry path")
-    parser.add_argument("--output", type=Path, default=None, help="Output Wazuh JSONL alerts path")
+    parser.add_argument("--input", required=True, type=Path, help="Input JSONL telemetry path (or comma-separated paths)")
+    parser.add_argument("--output", type=Path, default=None, help="Output alerts path")
+    parser.add_argument(
+        "--output-format",
+        choices=list(SUPPORTED_FORMATS),
+        default="wazuh",
+        help="SIEM alert format: wazuh (default), ocsf, ecs, cef, syslog",
+    )
+    parser.add_argument("--syslog-host", default="", help="Optional remote Syslog host (RFC 5424 CEF)")
+    parser.add_argument("--syslog-port", type=int, default=514, help="Remote Syslog port (default: 514)")
+    parser.add_argument("--syslog-proto", choices=["udp", "tcp"], default="udp", help="Syslog transport (default: udp)")
+    parser.add_argument("--webhook-url", default="", help="Optional SOAR/SIEM HTTP JSON webhook URL")
     parser.add_argument("--window", type=float, default=600.0, help="Sliding window seconds (default: 600)")
     parser.add_argument("--behavioral-threshold", type=float, default=60.0, help="Behavioral score threshold")
     parser.add_argument("--hybrid-threshold", type=float, default=75.0, help="Hybrid score threshold")
@@ -1198,14 +1249,21 @@ def main() -> int:
         trust_xff=args.trust_xff,
         containment_file=args.containment_file,
     )
+    dispatcher = SiemAlertDispatcher(
+        output_format=args.output_format,
+        syslog_host=args.syslog_host,
+        syslog_port=args.syslog_port,
+        syslog_proto=args.syslog_proto,
+        webhook_url=args.webhook_url,
+    )
 
     if args.follow:
         if not args.output:
             print("Error: --output is required in --follow mode", file=sys.stderr)
             return 2
-        follow_file(args.input, args.output, detector)
+        follow_file(args.input, args.output, detector, dispatcher=dispatcher)
     else:
-        replay_file(args.input, args.output, detector)
+        replay_file(args.input, args.output, detector, dispatcher=dispatcher)
 
     return 0
 
