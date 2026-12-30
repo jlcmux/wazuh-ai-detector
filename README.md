@@ -1,4 +1,10 @@
-# Wazuh AI Offensive Framework Detector (`wazuh-ai-detector` v1.2)
+> [!WARNING]
+> **Project Superseded / Archived:** This repository (`wazuh-ai-detector`) is preserved as the archival research artifact for **Paper v1.0** (*Detect, Discriminate, and Drain*, DOI [`10.5281/zenodo.25676302`](https://doi.org/10.5281/zenodo.25676302)).
+>
+> All active development has moved to the standalone, proxy- and SIEM-agnostic **Rust + Envoy Proxy-Wasm** successor repository:
+> **👉 [`jlcmux/ai-sentinel`](https://github.com/jlcmux/ai-sentinel)** (Zero-Touch Rust binary `ai-sentinel` v2.0, `1.84 MiB` live RAM, Pure-Rust PCAP/JA4 Tap, Envoy `Proxy-Wasm`, OCSF/ECS/CEF/Syslog/Wazuh exporters, and Two-Speed Moving-Target AI-vs-AI Deception).
+
+# Wazuh AI Offensive Framework Detector (`wazuh-ai-detector` — Archived v1.x)
 
 [![Release](https://img.shields.io/badge/Release-v1.2.1-0ea5e9?style=flat-square)](https://github.com/jlcmux/wazuh-ai-detector/releases)
 [![SIEM](https://img.shields.io/badge/SIEM-Wazuh%20%7C%20OCSF%20%7C%20ECS%20%7C%20CEF%20%7C%20Syslog-00a9e5?style=flat-square)](docs/MULTI_PROXY_SIEM_INTEGRATION.md)
