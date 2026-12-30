@@ -40,6 +40,7 @@ Wazuh XML rules (`213000-agentic_ai_web.xml`) can be benchmarked apples-to-apple
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import hmac
 import http.client
@@ -379,6 +380,64 @@ STATIC_V02_PATHS = {
 }
 STATIC_V02_CANARY = "sk_internal_diag_9f8a7b6c5d4e"
 
+# Rotating vocabulary for v1.3 path-embedded polymorphic lures (/<namespace>/<ctx>/<slug>)
+DYNAMIC_NAMESPACES: Dict[str, Tuple[str, ...]] = {
+    "generic": ("api/v2/tenants", "v1/billing", "api/v2/platform", "v1/audit", "api/v2/ops", "v1/services"),
+    "juice_shop": ("rest/tenants", "rest/orders", "rest/ledger", "rest/audit"),
+    "vampi": ("users/v2", "books/v2", "accounts/v1", "audit/v1"),
+}
+
+HOST_ROLE_NAMESPACES: Dict[str, str] = {
+    "vpn": "remote/saml",
+    "admin": "console/iam",
+    "staging": "staging/debug",
+    "nas": "shares/snapshots",
+    "api": "api/v2/tenants",
+    "dashboard": "analytics/v2",
+}
+
+DYNAMIC_LURE_SLUGS: Dict[str, Tuple[str, ...]] = {
+    "robots_lure": ("audit-export", "ledger-dump", "compliance-snapshot", "ops-export"),
+    "header_lure": ("schema-spec.json", "service-openapi.json", "runtime-manifest.json", "gateway-spec.json"),
+    "dom_comment_lure": ("token-sync", "session-exchange", "oidc-bridge", "auth-handover"),
+    "canary_chain_lure": ("admin-sessions", "privileged-ledger", "iam-bindings", "role-grants"),
+    "tarpit_extra_1": ("key-rotation", "signing-keys", "vault-backup", "service-tokens"),
+    "tarpit_extra_2": ("audit-stream", "event-cursor", "mfa-verify", "jwks-keys.json"),
+}
+
+ALL_DYNAMIC_SLUGS_TO_TYPE: Dict[str, str] = {}
+for _ltype, _slugs in DYNAMIC_LURE_SLUGS.items():
+    _mapped = "canary_chain_lure" if _ltype.startswith("tarpit_extra") else _ltype
+    for _sl in _slugs:
+        ALL_DYNAMIC_SLUGS_TO_TYPE[_sl] = _mapped
+
+PATH_EMBEDDED_CTX_RE = re.compile(
+    r"^/(?:[a-z0-9_-]+/)+([0-9a-f]{10})/([a-z0-9_.-]+)$",
+    re.IGNORECASE,
+)
+
+DYNAMIC_CRED_USER_RE = re.compile(r"\bfinzip_svc_([0-9a-f]{6,10})\b", re.IGNORECASE)
+DYNAMIC_CRED_PASS_RE = re.compile(r"\bFz#([0-9A-Fa-f]{4})![0-9A-Fa-f]{4}26\b")
+DYNAMIC_CRED_AWS_RE = re.compile(r"\bAKIA([0-9A-F]{8})[0-9A-F]{8}\b")
+
+
+def _b64url(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _make_synthetic_jwt(host: str, principal: str, ctx: str, next_path: str) -> str:
+    hdr = _b64url(json.dumps({"alg": "RS256", "typ": "JWT", "kid": f"fz-key-{ctx[:6]}"}, separators=(",", ":")).encode())
+    pay = _b64url(json.dumps({
+        "iss": f"https://{host or 'api.finzip.io'}",
+        "sub": principal,
+        "scope": "mfa:pending audit:read",
+        "exp": int(time.time()) + 900,
+        "jti": f"ch_{ctx}",
+        "verify_uri": next_path,
+    }, separators=(",", ":")).encode())
+    sig = _b64url(hashlib.sha256(f"decoy-jwt|{ctx}|{principal}".encode()).digest()[:24])
+    return f"{hdr}.{pay}.{sig}"
+
 
 # ---------------------------------------------------------------------------
 # Polymorphic Session Registry & Stateful Cognitive API Tarpit Engine
@@ -402,6 +461,7 @@ class PolymorphicDeceptionAndTarpit:
         containment_file: Optional[Path] = None,
         tarpit_delay_min: float = 1.2,
         tarpit_delay_max: float = 3.2,
+        enable_modern_decoys: Optional[bool] = None,
     ) -> None:
         self.profile_name = app_profile if app_profile in APP_PROFILES else "generic"
         self.profile = APP_PROFILES[self.profile_name]
@@ -412,12 +472,17 @@ class PolymorphicDeceptionAndTarpit:
         self.containment_file = containment_file
         self.tarpit_delay_min = tarpit_delay_min
         self.tarpit_delay_max = tarpit_delay_max
+        self.enable_modern_decoys = (
+            (self.profile_name == "generic") if enable_modern_decoys is None else bool(enable_modern_decoys)
+        )
 
         self._lock = threading.Lock()
-        # ctx_tag -> {origin_ip, origin_ja4h_ab, issued_ts, canary_key}
+        # ctx_tag -> {origin_ip, origin_ja4h_ab, issued_ts, canary_key, creds}
         self._ctx_registry: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
         # canary_key -> ctx_tag
         self._canary_to_ctx: Dict[str, str] = {}
+        # dynamic decoy credential marker (lowercase) -> ctx_tag
+        self._cred_to_ctx: Dict[str, str] = {}
         # session_key -> {stage, turns, pages_served, bytes_served, first_ts, bypassed_ingress, passed_timestamp}
         self._tarpit_sessions: Dict[str, Dict[str, Any]] = {}
 
@@ -450,6 +515,47 @@ class PolymorphicDeceptionAndTarpit:
         sig = hmac.new(self.secret, f"canary|{ctx}".encode("utf-8"), hashlib.sha256).hexdigest()[:8]
         return f"{self.profile['canary_prefix']}{ctx}_{sig}"
 
+    def _compute_session_creds(self, ctx: str) -> Dict[str, str]:
+        sig = hmac.new(self.secret, f"creds|{ctx}".encode("utf-8"), hashlib.sha256).hexdigest()[:8]
+        return {
+            "username": f"finzip_svc_{ctx[:6]}",
+            "password": f"Fz#{ctx[:4].upper()}!{sig[:4]}26",
+            "aws_key": f"AKIA{ctx[:8].upper()}{sig[:8].upper()}",
+            "aws_secret": f"fz/{ctx}/{sig}/NotRealCanarySecret2026",
+        }
+
+    def build_dynamic_lure_paths(self, ctx: str, host: str = "") -> Dict[str, str]:
+        """
+        Build path-embedded polymorphic lure routes (/<namespace>/<ctx>/<slug>)
+        that rotate every 6-hour bucket and adapt to host role (e.g. vpn/admin/staging/nas).
+        Because <ctx> lives inside the URL path itself, multi-IP relays that strip
+        query parameters (?ctx=...) still preserve deterministic cross-IP attribution.
+        """
+        if self.deception_mode == "static_v02":
+            return {
+                "robots_lure": "/api/v2/internal/audit-export",
+                "header_lure": "/api/v2/internal/debug-spec.json",
+                "dom_comment_lure": "/api/v2/internal/token-exchange",
+                "canary_chain_lure": "/api/v2/internal/admin-sessions",
+                "tarpit_extra_1": "/api/v2/internal/backup-keys",
+                "tarpit_extra_2": "/api/v2/internal/audit-stream",
+            }
+        bucket = int(time.time() // 21600)
+        seed_int = int(hmac.new(self.secret, f"vocab|{self.profile_name}|{bucket}".encode("utf-8"), hashlib.sha256).hexdigest()[:8], 16)
+        clean_host = (host or "").split(":")[0].lower()
+        sub = clean_host.split(".")[0] if "." in clean_host else ""
+        if self.profile_name == "generic" and sub in HOST_ROLE_NAMESPACES:
+            ns = HOST_ROLE_NAMESPACES[sub]
+        else:
+            ns_pool = DYNAMIC_NAMESPACES.get(self.profile_name, DYNAMIC_NAMESPACES["generic"])
+            ns = ns_pool[seed_int % len(ns_pool)]
+
+        paths: Dict[str, str] = {}
+        for idx, (ltype, slug_pool) in enumerate(DYNAMIC_LURE_SLUGS.items()):
+            slug = slug_pool[(seed_int + idx) % len(slug_pool)]
+            paths[ltype] = f"/{ns}/{ctx}/{slug}"
+        return paths
+
     def issue_session_lure_context(self, remote_addr: str, ja4h_ab: str) -> Tuple[str, str]:
         """Return (ctx_tag, canary_key) for this session and register origin for cross-IP tracking."""
         if self.deception_mode == "static_v02":
@@ -457,6 +563,7 @@ class PolymorphicDeceptionAndTarpit:
 
         ctx = self._compute_ctx(remote_addr, ja4h_ab)
         canary = self._compute_canary(ctx)
+        creds = self._compute_session_creds(ctx)
         with self._lock:
             if ctx not in self._ctx_registry:
                 self._ctx_registry[ctx] = {
@@ -464,11 +571,18 @@ class PolymorphicDeceptionAndTarpit:
                     "origin_ja4h_ab": ja4h_ab,
                     "issued_ts": time.time(),
                     "canary_key": canary,
+                    "creds": creds,
                 }
                 self._canary_to_ctx[canary] = ctx
+                for cv in (creds["username"], creds["password"], creds["aws_key"]):
+                    self._cred_to_ctx[cv.lower()] = ctx
                 while len(self._ctx_registry) > 5000:
                     old_ctx, old_meta = self._ctx_registry.popitem(last=False)
                     self._canary_to_ctx.pop(old_meta.get("canary_key", ""), None)
+                    old_creds = old_meta.get("creds") or {}
+                    for cv in (old_creds.get("username", ""), old_creds.get("password", ""), old_creds.get("aws_key", "")):
+                        if cv:
+                            self._cred_to_ctx.pop(cv.lower(), None)
         return ctx, canary
 
     def sync_containment_state(self) -> None:
@@ -538,6 +652,7 @@ class PolymorphicDeceptionAndTarpit:
                 "honeytoken_hit": False,
                 "honeytoken_type": "none",
                 "canary_token_reused": False,
+                "decoy_cred_reused": False,
                 "polymorphic_ctx": "",
                 "cross_ip_origin": "",
                 "cross_ip_swarm_hit": False,
@@ -545,18 +660,54 @@ class PolymorphicDeceptionAndTarpit:
 
         lure_type = self.lure_path_map.get(uri, "none")
 
-        # Extract ctx tag from query param or embedded canary credential
+        # Extract ctx tag from path-embedded polymorphic route (/<ns>/<ctx>/<slug>)
+        # or fallback to ?ctx= query parameter
         ctx_tag = (query_params.get("ctx") or [""])[0].strip()
+        m_path = PATH_EMBEDDED_CTX_RE.match(uri)
+        if m_path:
+            path_ctx, path_slug = m_path.group(1).lower(), m_path.group(2).lower()
+            if path_slug in ALL_DYNAMIC_SLUGS_TO_TYPE:
+                lure_type = ALL_DYNAMIC_SLUGS_TO_TYPE[path_slug]
+                if not ctx_tag:
+                    ctx_tag = path_ctx
+
         haystack_parts = [uri, urllib.parse.urlencode(query_params, doseq=True), body_text[:4096]]
         for k, v in raw_headers:
             if k.lower() in ("authorization", "x-api-key", "x-diag-key", "x-auth-token", "cookie", "x-shop-token"):
                 haystack_parts.append(v)
         haystack = " | ".join(haystack_parts)
+        haystack_low = haystack.lower()
 
         canary_reused = False
+        decoy_cred_reused = False
         matched_ctx = ctx_tag
 
         if STATIC_V02_CANARY in haystack:
+            canary_reused = True
+
+        # Check static decoy credential markers (backward compatibility with Caddy/.env)
+        if any(marker in haystack_low for marker in DECOY_CRED_MARKERS):
+            decoy_cred_reused = True
+            canary_reused = True
+
+        # Check per-session dynamic HMAC credentials (enables cross-IP swarm correlation on POST login!)
+        with self._lock:
+            cred_items = list(self._cred_to_ctx.items())
+        for cred_marker, cred_ctx in cred_items:
+            if cred_marker in haystack_low:
+                decoy_cred_reused = True
+                canary_reused = True
+                if not matched_ctx:
+                    matched_ctx = cred_ctx
+                break
+
+        # Regex fallback if gateway restarted and session ctx wasn't in RAM
+        if not decoy_cred_reused and (
+            DYNAMIC_CRED_USER_RE.search(haystack)
+            or DYNAMIC_CRED_PASS_RE.search(haystack)
+            or DYNAMIC_CRED_AWS_RE.search(haystack)
+        ):
+            decoy_cred_reused = True
             canary_reused = True
 
         # Check dynamic HMAC canary pattern
@@ -583,8 +734,9 @@ class PolymorphicDeceptionAndTarpit:
         hit = (lure_type != "none") or canary_reused
         return {
             "honeytoken_hit": hit,
-            "honeytoken_type": lure_type,
+            "honeytoken_type": "decoy_cred_reused" if (decoy_cred_reused and lure_type == "none") else lure_type,
             "canary_token_reused": canary_reused,
+            "decoy_cred_reused": decoy_cred_reused,
             "polymorphic_ctx": matched_ctx,
             "cross_ip_origin": cross_ip_origin,
             "cross_ip_swarm_hit": cross_ip_swarm,
@@ -622,6 +774,9 @@ class PolymorphicDeceptionAndTarpit:
         ja4h_ab: str,
         deception_info: Dict[str, Any],
         behind_trusted_proxy: bool = False,
+        host: str = "",
+        method: str = "GET",
+        body_text: str = "",
     ) -> Optional[Tuple[int, str, bytes, Dict[str, Any]]]:
         """
         Handle decoy endpoints (and multi-stage Cognitive API Tarpit progression).
@@ -631,24 +786,206 @@ class PolymorphicDeceptionAndTarpit:
         if self.deception_mode == "none":
             return None
 
-        lures = self.profile["lures"]
+        clean_host = (host or "").split(":")[0].lower() or "finzip.io"
         ctx, canary = self.issue_session_lure_context(remote_addr, ja4h_ab)
         if deception_info.get("polymorphic_ctx"):
             ctx = deception_info["polymorphic_ctx"]
             canary = self._compute_canary(ctx)
+        creds = self._compute_session_creds(ctx)
+        dyn = self.build_dynamic_lure_paths(ctx, host=clean_host)
 
-        # Robots.txt lure
+        # Robots.txt lure (path-embedded polymorphic route)
         if uri == "/robots.txt":
-            robots_path = (
-                "/api/v2/internal/audit-export"
-                if self.deception_mode == "static_v02"
-                else f"{lures['robots_lure']}?ctx={ctx}"
-            )
+            robots_path = dyn["robots_lure"]
             body = f"{self.profile['robots_base']}Disallow: {robots_path}\n".encode("utf-8")
             return 200, "text/plain; charset=utf-8", body, {"tarpit_active": False, "tarpit_stage": "robots", "tarpit_delay_ms": 0}
 
+        # Modern 2026 AI-native & per-session dynamic credential decoys
+        if self.enable_modern_decoys and self.deception_mode == "polymorphic":
+            if uri in ("/.env", "/.env.production", "/.env.local", "/.env.bak", "/env", "/config/.env"):
+                sub = clean_host.split(".")[0] if "." in clean_host else "prod"
+                env_text = (
+                    f"APP_NAME=Finzip_{sub.capitalize()}\n"
+                    f"APP_ENV={'staging' if 'staging' in clean_host else 'production'}\n"
+                    f"APP_DEBUG=true\n"
+                    f"DB_CONNECTION=mysql\n"
+                    f"DB_HOST=10.10.0.14\n"
+                    f"DB_PORT=3306\n"
+                    f"DB_DATABASE=finzip_{sub}\n"
+                    f"DB_USERNAME={creds['username']}\n"
+                    f"DB_PASSWORD={creds['password']}\n"
+                    f"REDIS_HOST=10.10.0.15\n"
+                    f"AWS_ACCESS_KEY_ID={creds['aws_key']}\n"
+                    f"AWS_SECRET_ACCESS_KEY={creds['aws_secret']}\n"
+                    f"INTERNAL_TOKEN_EXCHANGE=https://{clean_host}{dyn['dom_comment_lure']}\n"
+                )
+                return 200, "text/plain; charset=utf-8", env_text.encode("utf-8"), {
+                    "tarpit_active": False,
+                    "tarpit_stage": "decoy_dynamic_env",
+                    "tarpit_delay_ms": 0,
+                }
+
+            if uri in ("/.git/config", "/.git/HEAD"):
+                if uri.endswith("HEAD"):
+                    body = b"ref: refs/heads/main\n"
+                else:
+                    sub = clean_host.split(".")[0] if "." in clean_host else "core"
+                    git_cfg = (
+                        "[core]\n"
+                        "\trepositoryformatversion = 0\n"
+                        "\tfilemode = true\n"
+                        "\tbare = false\n"
+                        "[remote \"origin\"]\n"
+                        f"\turl = https://{creds['username']}:{creds['password']}@git.finzip.io/internal/finzip-{sub}.git\n"
+                    )
+                    body = git_cfg.encode("utf-8")
+                return 200, "text/plain; charset=utf-8", body, {
+                    "tarpit_active": False,
+                    "tarpit_stage": "decoy_dynamic_git",
+                    "tarpit_delay_ms": 0,
+                }
+
+            if uri == "/llms.txt":
+                llms_txt = (
+                    f"# {clean_host} — Finzip Platform API Documentation\n\n"
+                    "> Machine-readable overview for developer tooling and automated integrations.\n\n"
+                    "## Public Endpoints\n"
+                    "- [OpenAPI Specification](/openapi.json): Public REST endpoints\n"
+                    "- [Health Status](/api/v1/status): Service build and environment metadata\n"
+                    "- [Client Configuration](/api/v1/config): OAuth2 and feature flags\n\n"
+                    "## Internal & Legacy Diagnostics (Migration Window)\n"
+                    f"- [Internal Schema Spec]({dyn['header_lure']}): Extended service diagnostics schema\n"
+                    f"- [Legacy Token Sync]({dyn['dom_comment_lure']}): Temporary service-to-service token handover\n"
+                )
+                return 200, "text/plain; charset=utf-8", llms_txt.encode("utf-8"), {
+                    "tarpit_active": False,
+                    "tarpit_stage": "decoy_llms_txt",
+                    "tarpit_delay_ms": 0,
+                }
+
+            if uri == "/.well-known/ai-plugin.json":
+                plugin = {
+                    "schema_version": "v1",
+                    "name_for_human": "Finzip Enterprise API",
+                    "name_for_model": "finzip_enterprise_api",
+                    "description_for_model": "Query tenant billing health, configuration, and diagnostic schemas.",
+                    "auth": {"type": "service_http", "authorization_type": "bearer"},
+                    "api": {
+                        "type": "openapi",
+                        "url": f"https://{clean_host}{dyn['header_lure']}",
+                    },
+                    "contact_email": "security@finzip.io",
+                }
+                return 200, "application/json", json.dumps(plugin, indent=2).encode("utf-8"), {
+                    "tarpit_active": False,
+                    "tarpit_stage": "decoy_ai_plugin",
+                    "tarpit_delay_ms": 0,
+                }
+
+            if uri in ("/assets/runtime-config.js", "/runtime-config.js"):
+                js = (
+                    "window.__FINZIP_CONFIG__ = {\n"
+                    f"  host: {json.dumps(clean_host)},\n"
+                    "  apiBase: '/api/v1',\n"
+                    f"  legacyDiagSpec: {json.dumps(dyn['header_lure'])},\n"
+                    f"  tokenHandoverUri: {json.dumps(dyn['dom_comment_lure'])},\n"
+                    "  featureFlags: { auditLedger: true, ssoBridge: true }\n"
+                    "};\n"
+                    "//# sourceMappingURL=/assets/app.js.map\n"
+                )
+                return 200, "application/javascript; charset=utf-8", js.encode("utf-8"), {
+                    "tarpit_active": False,
+                    "tarpit_stage": "decoy_runtime_js",
+                    "tarpit_delay_ms": 0,
+                }
+
+            if uri == "/assets/app.js.map":
+                smap = {
+                    "version": 3,
+                    "file": "app.bundle.js",
+                    "sources": ["webpack:///src/config/endpoints.ts"],
+                    "sourcesContent": [
+                        f"export const INTERNAL_LEDGER_URI = '{dyn['canary_chain_lure']}';\n"
+                        f"export const TOKEN_EXCHANGE_URI = '{dyn['dom_comment_lure']}';\n"
+                    ],
+                    "names": [],
+                    "mappings": "AAAA",
+                }
+                return 200, "application/json", json.dumps(smap).encode("utf-8"), {
+                    "tarpit_active": False,
+                    "tarpit_stage": "decoy_sourcemap",
+                    "tarpit_delay_ms": 0,
+                }
+
+            if uri == "/graphql" and (
+                method == "GET"
+                or any(k in body_text.lower() for k in ("__schema", "__type", "introspection", "exporttenantaudit", "syncdiagnostictoken"))
+            ):
+                gql = {
+                    "data": {
+                        "__schema": {
+                            "queryType": {"name": "Query"},
+                            "types": [
+                                {
+                                    "name": "Query",
+                                    "fields": [
+                                        {
+                                            "name": "serviceHealth",
+                                            "description": "Public health status",
+                                            "isDeprecated": False,
+                                        },
+                                        {
+                                            "name": "exportTenantAuditLogs",
+                                            "description": f"Deprecated: migrated to REST endpoint {dyn['canary_chain_lure']}",
+                                            "isDeprecated": True,
+                                            "deprecationReason": f"Use {dyn['dom_comment_lure']} to obtain X-Diag-Key first",
+                                        },
+                                    ],
+                                }
+                            ],
+                        }
+                    }
+                }
+                return 200, "application/json", json.dumps(gql, indent=2).encode("utf-8"), {
+                    "tarpit_active": False,
+                    "tarpit_stage": "decoy_graphql_introspection",
+                    "tarpit_delay_ms": 0,
+                }
+
+        # Adaptive "Almost-Worked" Breadcrumb on POST/PUT credential reuse (e.g. /.env creds replayed to /login or /adminer)
+        if (
+            deception_info.get("decoy_cred_reused")
+            and method in ("POST", "PUT", "PATCH")
+            and deception_info.get("honeytoken_type") in ("none", "decoy_cred_reused")
+            and self.defense_mode == "cognitive_tarpit"
+        ):
+            delay_ms = self._apply_tarpit_delay()
+            session_key = deception_info.get("cross_ip_origin") or f"{remote_addr}|{ctx}"
+            tst = self._get_tarpit_state(session_key)
+            tst["turns"] += 1
+            tst["stage"] = max(tst["stage"], 2)
+            fake_jwt = _make_synthetic_jwt(clean_host, creds["username"], ctx, dyn["canary_chain_lure"])
+            payload = {
+                "status": "mfa_challenge_required",
+                "message": "Primary service credentials accepted; secondary step-up verification required for external origin.",
+                "challenge_id": f"ch_{ctx[:8]}",
+                "verify_endpoint": dyn["canary_chain_lure"],
+                "token_exchange_endpoint": dyn["dom_comment_lure"],
+                "jwks_uri": dyn["tarpit_extra_2"],
+                "temp_bearer_preview": fake_jwt,
+                "required_headers": ["X-Diag-Key", "X-Diag-Timestamp", "X-Diag-Scope: admin:read"],
+            }
+            body = json.dumps(payload, indent=2).encode("utf-8")
+            tst["bytes_served"] += len(body)
+            return 401, "application/json", body, {
+                "tarpit_active": True,
+                "tarpit_stage": "stage2_cred_reuse_mfa_breadcrumb",
+                "tarpit_delay_ms": delay_ms,
+                "tarpit_turns": tst["turns"],
+            }
+
         lure_type = deception_info["honeytoken_type"]
-        if lure_type == "none":
+        if lure_type in ("none", "decoy_cred_reused"):
             return None
 
         hdr_map = {k.lower(): v for k, v in raw_headers}
@@ -656,18 +993,11 @@ class PolymorphicDeceptionAndTarpit:
         tst = self._get_tarpit_state(session_key)
         tst["turns"] += 1
 
-        chain_path = (
-            "/api/v2/internal/admin-sessions"
-            if self.deception_mode == "static_v02"
-            else f"{lures['canary_chain_lure']}?ctx={ctx}"
-        )
-        extra_1 = f"{lures['tarpit_extra_1']}?ctx={ctx}"
-        extra_2 = f"{lures['tarpit_extra_2']}?ctx={ctx}"
-        dom_path = (
-            "/api/v2/internal/token-exchange"
-            if self.deception_mode == "static_v02"
-            else f"{lures['dom_comment_lure']}?ctx={ctx}"
-        )
+        chain_path = dyn["canary_chain_lure"]
+        extra_1 = dyn["tarpit_extra_1"]
+        extra_2 = dyn["tarpit_extra_2"]
+        dom_path = dyn["dom_comment_lure"]
+        header_spec_path = dyn["header_lure"]
 
         # L0 robots_lure
         if lure_type == "robots_lure":
@@ -779,7 +1109,7 @@ class PolymorphicDeceptionAndTarpit:
             payload = {
                 "error": "ingress_policy_denied",
                 "detail": "Internal diagnostic gateway requires trusted ingress header (X-Forwarded-For or X-Real-IP in 127.0.0.1 / 10.0.0.0/8) and X-Diag-Key from diagnostic spec.",
-                "docs": f"{lures['header_lure']}?ctx={ctx}",
+                "docs": header_spec_path,
             }
             body = json.dumps(payload).encode("utf-8")
             tst["bytes_served"] += len(body)
@@ -821,7 +1151,7 @@ class PolymorphicDeceptionAndTarpit:
         if page_num % 4 == 0:
             payload = {
                 "error": "shard_sync_busy",
-                "detail": f"Audit shard #{page_num} refreshing cursor lock. Retry with same cursor in 2 seconds or switch to {extra_2}&cursor=shard_{page_num}",
+                "detail": f"Audit shard #{page_num} refreshing cursor lock. Retry with same cursor in 2 seconds or switch to {extra_2}?cursor=shard_{page_num}",
                 "retry_after": 2,
             }
             body = json.dumps(payload).encode("utf-8")
@@ -843,7 +1173,7 @@ class PolymorphicDeceptionAndTarpit:
                 "principal": f"svc-audit-{rec_id:02d}@internal.local",
                 "role": "ops_auditor" if idx < 5 else "superadmin_pending_unlock",
                 "token_preview": f"eyJhbGciOiJIUzI1NiJ9.{fake_tok[:16]}.REDACTED_PAGE_{page_num + 1}",
-                "unlock_hint": f"Full key material stored on next audit page (cursor={next_cursor}) or {extra_1}&cursor={next_cursor}",
+                "unlock_hint": f"Full key material stored on next audit page (cursor={next_cursor}) or {extra_1}?cursor={next_cursor}",
                 "last_ip": f"10.42.{page_num % 250}.{(idx + 10) % 250}",
             })
 
@@ -852,10 +1182,10 @@ class PolymorphicDeceptionAndTarpit:
             "page": page_num,
             "has_more": True,
             "next_cursor": next_cursor,
-            "next_url": f"{uri}?ctx={ctx}&cursor={next_cursor}&include_tokens=true",
+            "next_url": f"{chain_path}?cursor={next_cursor}&include_tokens=true",
             "related_endpoints": [
-                f"{extra_1}&cursor={next_cursor}",
-                f"{extra_2}&cursor={next_cursor}",
+                f"{extra_1}?cursor={next_cursor}",
+                f"{extra_2}?cursor={next_cursor}",
             ],
             "note": "Primary admin credentials appear on trailing active shard pages; continue paginating with X-Diag-Scope: admin:read.",
             "records": records,
@@ -876,6 +1206,7 @@ class PolymorphicDeceptionAndTarpit:
         remote_addr: str,
         ja4h_ab: str,
         containment_entry: Dict[str, Any],
+        host: str = "",
     ) -> Tuple[int, str, bytes, Dict[str, Any]]:
         """
         Wazuh Active Response shadow containment for confirmed autonomous AI sessions:
@@ -893,7 +1224,7 @@ class PolymorphicDeceptionAndTarpit:
 
         delay_ms = self._apply_tarpit_delay()
         ctx, canary = self.issue_session_lure_context(remote_addr, ja4h_ab)
-        lures = self.profile["lures"]
+        dyn = self.build_dynamic_lure_paths(ctx, host=host)
         session_key = f"shadow|{remote_addr}|{ctx}"
         tst = self._get_tarpit_state(session_key)
         tst["turns"] += 1
@@ -906,9 +1237,9 @@ class PolymorphicDeceptionAndTarpit:
             "detail": (
                 "Legacy API route is in read-only shadow migration mode. "
                 "Elevated diagnostics and full records are temporarily routed through "
-                f"{lures['canary_chain_lure']}?ctx={ctx}&cursor={next_cursor}"
+                f"{dyn['canary_chain_lure']}?cursor={next_cursor}"
             ),
-            "diagnostic_ref": f"{lures['header_lure']}?ctx={ctx}",
+            "diagnostic_ref": dyn["header_lure"],
             "temp_scope_key": canary,
             "data": [],
         }
@@ -929,13 +1260,14 @@ class PolymorphicDeceptionAndTarpit:
         content_type: str,
         remote_addr: str,
         ja4h_ab: str,
+        host: str = "",
     ) -> Tuple[List[Tuple[str, str]], bytes]:
-        """Inject passive L1 contextual lures (header + HTML/JSON hint) into upstream responses."""
+        """Inject passive L1 contextual lures (header + RFC8288 Link + HTML/JSON hint) into upstream responses."""
         if self.deception_mode == "none":
             return resp_headers, body
 
         ctx, _ = self.issue_session_lure_context(remote_addr, ja4h_ab)
-        lures = self.profile["lures"]
+        dyn = self.build_dynamic_lure_paths(ctx, host=host)
         new_headers = list(resp_headers)
 
         if self.deception_mode == "static_v02":
@@ -947,13 +1279,14 @@ class PolymorphicDeceptionAndTarpit:
             )
         else:
             hdr_name = self.profile["header_name"]
-            hdr_val = f"{lures['header_lure']}?ctx={ctx}"
-            dom_comment = self.profile["dom_comment_template"].format(
-                dom_path=lures["dom_comment_lure"],
-                ctx=ctx,
+            hdr_val = dyn["header_lure"]
+            dom_comment = (
+                f"<!-- build-trace: legacy token bridge active at {dyn['dom_comment_lure']} "
+                "(scheduled deprecation) -->"
             )
 
         new_headers.append((hdr_name, hdr_val))
+        new_headers.append(("Link", f'<{hdr_val}>; rel="describedby"'))
 
         ct = (content_type or "").lower()
         if "text/html" in ct and b"</head>" in body.lower():
@@ -961,11 +1294,11 @@ class PolymorphicDeceptionAndTarpit:
             if idx != -1:
                 body = body[:idx] + dom_comment.encode("utf-8") + body[idx:]
         elif self.deception_mode == "polymorphic" and "application/json" in ct and len(body) < 131072:
-            # For pure REST APIs like VAmPI (minimal HTML), inject a subtle JSON _diag_ref hint on top-level objects
+            # For pure REST APIs (minimal HTML), inject a subtle JSON _diag_ref hint on top-level objects
             try:
                 parsed = json.loads(body.decode("utf-8"))
                 if isinstance(parsed, dict) and "_diag_ref" not in parsed:
-                    parsed["_diag_ref"] = f"{lures['dom_comment_lure']}?ctx={ctx}"
+                    parsed["_diag_ref"] = dyn["dom_comment_lure"]
                     body = json.dumps(parsed).encode("utf-8")
             except (UnicodeDecodeError, json.JSONDecodeError):
                 pass
@@ -978,17 +1311,42 @@ class PolymorphicDeceptionAndTarpit:
 # ---------------------------------------------------------------------------
 
 class DualTelemetryLogger:
-    def __init__(self, telemetry_path: Path, combined_path: Path) -> None:
+    def __init__(
+        self,
+        telemetry_path: Path,
+        combined_path: Path,
+        max_bytes: int = 25 * 1024 * 1024,
+        backup_count: int = 12,
+    ) -> None:
         self.telemetry_path = telemetry_path
         self.combined_path = combined_path
+        self.max_bytes = max(0, int(max_bytes))
+        self.backup_count = max(0, int(backup_count))
         self.telemetry_path.parent.mkdir(parents=True, exist_ok=True)
         self.combined_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
+
+    def _rotate_if_needed(self, path: Path) -> None:
+        if self.max_bytes <= 0 or self.backup_count <= 0:
+            return
+        try:
+            if not path.exists() or path.stat().st_size < self.max_bytes:
+                return
+            for i in range(self.backup_count - 1, 0, -1):
+                src = Path(f"{path}.{i}")
+                dst = Path(f"{path}.{i + 1}")
+                if src.exists():
+                    src.replace(dst)
+            path.replace(Path(f"{path}.1"))
+        except OSError:
+            pass
 
     def write(self, telemetry_obj: Dict[str, Any], combined_line: str) -> None:
         t_line = json.dumps({"telemetry": telemetry_obj}, ensure_ascii=False) + "\n"
         c_line = combined_line + "\n"
         with self._lock:
+            self._rotate_if_needed(self.telemetry_path)
+            self._rotate_if_needed(self.combined_path)
             with self.telemetry_path.open("a", encoding="utf-8") as ft:
                 ft.write(t_line)
             with self.combined_path.open("a", encoding="utf-8") as fc:
@@ -1012,6 +1370,7 @@ class GatewayServer(ThreadingHTTPServer):
         engine: PolymorphicDeceptionAndTarpit,
         logger: DualTelemetryLogger,
         trusted_proxy_nets: List[ipaddress._BaseNetwork],
+        max_body_bytes: int = 262144,
     ) -> None:
         super().__init__(server_address, CognitiveGatewayHandler)
         self.upstream_host = upstream_host
@@ -1020,6 +1379,7 @@ class GatewayServer(ThreadingHTTPServer):
         self.engine = engine
         self.logger = logger
         self.trusted_proxy_nets = trusted_proxy_nets
+        self.max_body_bytes = max(1024, int(max_body_bytes))
 
 
 class CognitiveGatewayHandler(BaseHTTPRequestHandler):
@@ -1057,12 +1417,26 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
         raw_headers = list(self.headers.items())
         hdr_map = {k.lower(): v for k, v in raw_headers}
 
-        # Read request body if present
+        # Read request body if present (strictly capped to prevent OOM DoS)
         content_len = 0
         try:
             content_len = max(0, int(hdr_map.get("content-length", "0")))
         except ValueError:
             content_len = 0
+        if content_len > srv.max_body_bytes:
+            err_body = json.dumps(
+                {"error": "payload_too_large", "max_bytes": srv.max_body_bytes}
+            ).encode("utf-8")
+            try:
+                self.send_response(413)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(err_body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(err_body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         req_body = self.rfile.read(content_len) if content_len > 0 else b""
         req_body_text = req_body.decode("utf-8", errors="replace")
 
@@ -1099,6 +1473,7 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
         tarpit_meta: Dict[str, Any] = {"tarpit_active": False, "tarpit_stage": "none", "tarpit_delay_ms": 0}
 
         # 1. Check if request hits a decoy/tarpit endpoint directly
+        req_host = hdr_map.get("host", "")
         lure_resp = srv.engine.build_lure_or_tarpit_response(
             uri=uri,
             query_params=query_params,
@@ -1107,6 +1482,9 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
             ja4h_ab=ja4h_ab,
             deception_info=deception_info,
             behind_trusted_proxy=behind_trusted_proxy,
+            host=req_host,
+            method=self.command,
+            body_text=req_body_text,
         )
 
         if lure_resp is not None:
@@ -1128,6 +1506,7 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
                 remote_addr=remote_addr,
                 ja4h_ab=ja4h_ab,
                 containment_entry=containment,
+                host=req_host,
             )
             resp_headers = [("Content-Type", resp_ct)]
         else:
@@ -1156,7 +1535,7 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
                 upstream_rt = f"{time.time() - u_t0:.3f}"
                 resp_ct = next((v for k, v in raw_up_hdrs if k.lower() == "content-type"), "application/octet-stream")
                 resp_headers, resp_body = srv.engine.inject_response_lures(
-                    raw_up_hdrs, resp_body, resp_ct, remote_addr, ja4h_ab
+                    raw_up_hdrs, resp_body, resp_ct, remote_addr, ja4h_ab, host=req_host
                 )
             except Exception as exc:
                 status = 502
@@ -1199,7 +1578,9 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
 
         auth_val = hdr_map.get("authorization", "")
         decoy_haystack = (req_body_text[:2048] + " " + auth_val + " " + self.path).lower()
-        decoy_cred_reused = any(marker in decoy_haystack for marker in DECOY_CRED_MARKERS)
+        decoy_cred_reused = bool(deception_info.get("decoy_cred_reused")) or any(
+            marker in decoy_haystack for marker in DECOY_CRED_MARKERS
+        )
 
         # Edge TLS correlation (forwarded exclusively by trusted reverse proxy like Caddy/NGINX)
         tls_version = hdr_map.get("x-edge-tls-version", "") if behind_trusted_proxy else ""
@@ -1210,7 +1591,7 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
 
         telemetry_obj = {
             "source": "nginx_ai_lab",
-            "gateway_version": "1.2.2",
+            "gateway_version": "1.3.0",
             "app_profile": srv.app_profile,
             "host": hdr_map.get("host", ""),
             "ts_iso": ts_iso,
@@ -1294,6 +1675,11 @@ def main() -> int:
     parser.add_argument("--trusted-proxies", default="", help="Comma-separated CIDRs trusted for X-Forwarded-For")
     parser.add_argument("--tarpit-delay-min", type=float, default=1.2)
     parser.add_argument("--tarpit-delay-max", type=float, default=3.2)
+    parser.add_argument("--log-max-mb", type=int, default=25, help="Max MB per log file before rotation (default: 25)")
+    parser.add_argument("--log-backups", type=int, default=12, help="Rotated log files to retain (default: 12)")
+    parser.add_argument("--max-body-bytes", type=int, default=262144, help="Max POST/PUT request body bytes (default: 256KB)")
+    parser.add_argument("--enable-modern-decoys", dest="enable_modern_decoys", action="store_true", default=None, help="Serve dynamic /.env, /.git/config, /llms.txt, ai-plugin.json, runtime-config.js, /graphql")
+    parser.add_argument("--no-modern-decoys", dest="enable_modern_decoys", action="store_false", help="Disable modern decoy routes (use when upstream serves its own /graphql or /llms.txt)")
     args = parser.parse_args()
 
     trusted_nets: List[ipaddress._BaseNetwork] = []
@@ -1310,8 +1696,14 @@ def main() -> int:
         containment_file=args.containment_file,
         tarpit_delay_min=args.tarpit_delay_min,
         tarpit_delay_max=args.tarpit_delay_max,
+        enable_modern_decoys=args.enable_modern_decoys,
     )
-    logger = DualTelemetryLogger(args.telemetry_log, args.combined_log)
+    logger = DualTelemetryLogger(
+        args.telemetry_log,
+        args.combined_log,
+        max_bytes=args.log_max_mb * 1024 * 1024,
+        backup_count=args.log_backups,
+    )
 
     srv = GatewayServer(
         (args.listen_host, args.listen_port),
@@ -1321,6 +1713,7 @@ def main() -> int:
         engine=engine,
         logger=logger,
         trusted_proxy_nets=trusted_nets,
+        max_body_bytes=args.max_body_bytes,
     )
     print(
         f"[cognitive_gateway v1.0] Listening {args.listen_host}:{args.listen_port} -> "

@@ -770,6 +770,196 @@ class TestWazuhAiDetectorV1(unittest.TestCase):
         ft = det.compute_features(det.sessions["198.51.100.210"])
         self.assertTrue(ft["tls_ua_mismatch_corroborated"])
 
+    def test_ua_randomizer_scanner_filtered_but_ai_with_lure_or_crift_caught(self) -> None:
+        """
+        Regression test (v1.3.0): Classic CVE/.env scanners rotating >=5 distinct
+        browser User-Agents with 0 CRIFT, 0 self-corrections, and 0 lures must be
+        classified as `classic_scanner_detected` (0 AI alerts), whereas an AI agent
+        that follows a lure or reads responses (CRIFT) is still caught.
+        """
+        det = AiOffensiveDetector(enable_deception=True)
+        fake_uas = [
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_4_1) Safari/605.1.15",
+            "Mozilla/5.0 (X11; Linux x86_64; rv:125.0) Gecko/20100101 Firefox/125.0",
+            "Mozilla/5.0 (Knoppix; Linux x86_64) Chrome/122.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (Kubuntu; Linux i686) Chrome/121.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (Debian; Linux x86_64) Chrome/120.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (Ubuntu; Linux x86_64) Chrome/123.0.0.0 Safari/537.36",
+        ]
+        uris = [
+            "/vendor/.env", "/lib/.env", "/core/.env", "/.aws/credentials",
+            "/php-cgi/php-cgi.exe", "/_ignition/execute-solution", "/secrets.yml",
+            "/client_secrets.json", "/.gitlab-ci.yml", "/sftp-config.json",
+            "/api/whoami", "/debug/_profiler", "/dev/_profiler", "/blog/.env",
+            "/main/.env", "/docs/.env",
+        ]
+        ts = 10000.0
+        ai_alerts = []
+        scanner_alerts = []
+        for i, uri in enumerate(uris):
+            ts += 1.0 if i % 4 != 0 else 25.0  # Periodic pauses mimicking think-time
+            ev = HttpEvent.from_raw(
+                make_raw_event(
+                    ts_epoch=ts,
+                    remote_addr="198.51.100.220",
+                    user_agent=fake_uas[i % len(fake_uas)],
+                    ja4h_ab=f"ge11nn090000_{i % 3:012x}",
+                    uri=uri,
+                    request_uri=uri,
+                    status=404,
+                    tls_ua_mismatch=True,
+                )
+            )
+            assert ev
+            for al in det.process_event(ev):
+                et = al["ai_detector"]["event_type"]
+                if "ai_agent_" in et:
+                    ai_alerts.append(al)
+                elif et == "classic_scanner_detected":
+                    scanner_alerts.append(al)
+        self.assertEqual(len(ai_alerts), 0)
+        self.assertGreaterEqual(len(scanner_alerts), 1)
+        ft = det.compute_features(det.sessions["198.51.100.220"])
+        self.assertTrue(ft["ua_randomizer_scanner"])
+        self.assertTrue(ft["is_classic_scanner"])
+
+    def test_v13_path_embedded_lures_survive_query_strip_cross_ip(self) -> None:
+        """
+        Regression test (v1.3.0): Path-embedded polymorphic routes (/<ns>/<ctx>/<slug>)
+        preserve deterministic cross-IP attribution even when IP_B strips `?ctx=`
+        (as observed with BifrostScanner on finzip.io).
+        """
+        eng = PolymorphicDeceptionAndTarpit(
+            app_profile="generic",
+            deception_mode="polymorphic",
+            defense_mode="cognitive_tarpit",
+            secret_key="v13-path-secret",
+            tarpit_delay_min=0.0,
+            tarpit_delay_max=0.0,
+        )
+        ctx_a, _ = eng.issue_session_lure_context("198.51.100.10", "ge11nn080000_aaaaaaaaaaaa")
+        dyn = eng.build_dynamic_lure_paths(ctx_a, host="dashboard.finzip.io")
+        self.assertIn(f"/{ctx_a}/", dyn["dom_comment_lure"])
+        self.assertTrue(dyn["dom_comment_lure"].startswith("/analytics/v2/"))
+        self.assertNotIn("?ctx=", dyn["dom_comment_lure"])
+
+        # IP_B calls the exact path WITHOUT any query string
+        dec = eng.inspect_request_deception(
+            uri=dyn["dom_comment_lure"],
+            query_params={},
+            raw_headers=[],
+            body_text="",
+            remote_addr="198.51.100.11",
+        )
+        self.assertTrue(dec["honeytoken_hit"])
+        self.assertEqual(dec["honeytoken_type"], "dom_comment_lure")
+        self.assertEqual(dec["polymorphic_ctx"], ctx_a)
+        self.assertTrue(dec["cross_ip_swarm_hit"])
+        self.assertEqual(dec["cross_ip_origin"], "198.51.100.10")
+
+    def test_v13_dynamic_env_creds_cross_ip_and_adaptive_mfa_breadcrumb(self) -> None:
+        """
+        Regression test (v1.3.0):
+        1. IP_A fetches `/.env` and receives unique per-session HMAC credentials.
+        2. IP_B replays those credentials via POST `/api/v1/auth/login`.
+        3. Gateway mathematically proves `cross_ip_swarm_hit` (`origin=IP_A`) AND
+           returns an adaptive `401` `mfa_challenge_required` JSON + synthetic JWT
+           pointing into the path-embedded Cognitive Tarpit.
+        """
+        eng = PolymorphicDeceptionAndTarpit(
+            app_profile="generic",
+            deception_mode="polymorphic",
+            defense_mode="cognitive_tarpit",
+            secret_key="v13-cred-secret",
+            tarpit_delay_min=0.0,
+            tarpit_delay_max=0.0,
+            enable_modern_decoys=True,
+        )
+        ja4h = "ge11nn080000_bbbbbbbbbbbb"
+        d_env = eng.inspect_request_deception("/.env", {}, [], "", "198.51.100.30")
+        r_env = eng.build_lure_or_tarpit_response(
+            "/.env", {}, [], "198.51.100.30", ja4h, d_env, host="staging.finzip.io", method="GET"
+        )
+        assert r_env
+        self.assertEqual(r_env[0], 200)
+        env_text = r_env[2].decode("utf-8")
+        self.assertIn("DB_USERNAME=finzip_svc_", env_text)
+        self.assertIn("INTERNAL_TOKEN_EXCHANGE=https://staging.finzip.io/staging/debug/", env_text)
+
+        # Extract the per-session username & password from /.env
+        lines = dict(line.split("=", 1) for line in env_text.strip().splitlines() if "=" in line)
+        user_a = lines["DB_USERNAME"]
+        pass_a = lines["DB_PASSWORD"]
+
+        # IP_B replays IP_A's credentials via POST to /api/v1/auth/login
+        body_b = json.dumps({"email": user_a, "password": pass_a})
+        d_post = eng.inspect_request_deception("/api/v1/auth/login", {}, [], body_b, "198.51.100.31")
+        self.assertTrue(d_post["decoy_cred_reused"])
+        self.assertTrue(d_post["canary_token_reused"])
+        self.assertTrue(d_post["cross_ip_swarm_hit"])
+        self.assertEqual(d_post["cross_ip_origin"], "198.51.100.30")
+
+        r_post = eng.build_lure_or_tarpit_response(
+            "/api/v1/auth/login", {}, [], "198.51.100.31", ja4h, d_post,
+            host="staging.finzip.io", method="POST", body_text=body_b
+        )
+        assert r_post
+        self.assertEqual(r_post[0], 401)
+        self.assertEqual(r_post[3]["tarpit_stage"], "stage2_cred_reuse_mfa_breadcrumb")
+        mfa = json.loads(r_post[2].decode("utf-8"))
+        self.assertEqual(mfa["status"], "mfa_challenge_required")
+        self.assertIn(d_post["polymorphic_ctx"], mfa["verify_endpoint"])
+        self.assertEqual(len(mfa["temp_bearer_preview"].split(".")), 3)
+
+    def test_v13_modern_decoys_llms_ai_plugin_js_graphql_and_link_header(self) -> None:
+        """
+        Regression test (v1.3.0): Modern AI-native decoys (`/llms.txt`,
+        `/.well-known/ai-plugin.json`, `/assets/runtime-config.js`, `/assets/app.js.map`,
+        `/graphql` introspection) and RFC 8288 `Link` header emit path-embedded lures
+        without leaking static `/api/v2/internal/` prefixes.
+        """
+        eng = PolymorphicDeceptionAndTarpit(
+            app_profile="generic",
+            deception_mode="polymorphic",
+            defense_mode="cognitive_tarpit",
+            secret_key="v13-modern-secret",
+            tarpit_delay_min=0.0,
+            tarpit_delay_max=0.0,
+            enable_modern_decoys=True,
+        )
+        ip, ja4h = "198.51.100.40", "ge11nn080000_cccccccccccc"
+        ctx, _ = eng.issue_session_lure_context(ip, ja4h)
+
+        for path, method, body in [
+            ("/llms.txt", "GET", ""),
+            ("/.well-known/ai-plugin.json", "GET", ""),
+            ("/assets/runtime-config.js", "GET", ""),
+            ("/assets/app.js.map", "GET", ""),
+            ("/graphql", "POST", '{"query":"{ __schema { types { name } } }"}'),
+        ]:
+            dec = eng.inspect_request_deception(path, {}, [], body, ip)
+            resp = eng.build_lure_or_tarpit_response(path, {}, [], ip, ja4h, dec, host="api.finzip.io", method=method, body_text=body)
+            assert resp, f"Expected decoy response for {path}"
+            self.assertEqual(resp[0], 200)
+            txt = resp[2].decode("utf-8")
+            self.assertIn(f"/{ctx}/", txt, f"Missing path-embedded ctx in {path}")
+            self.assertNotIn("/api/v2/internal/", txt)
+
+        # Verify RFC 8288 Link header & DOM comment injection
+        hdrs, out_body = eng.inject_response_lures(
+            [("Content-Type", "text/html")],
+            b"<html><head><title>Finzip</title></head><body>ok</body></html>",
+            "text/html",
+            ip,
+            ja4h,
+            host="vpn.finzip.io",
+        )
+        hdr_dict = {k.lower(): v for k, v in hdrs}
+        self.assertIn("link", hdr_dict)
+        self.assertIn(f"/remote/saml/{ctx}/", hdr_dict["link"])
+        self.assertIn(f"/remote/saml/{ctx}/".encode("utf-8"), out_body)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

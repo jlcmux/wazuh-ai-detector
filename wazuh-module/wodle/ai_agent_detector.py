@@ -569,6 +569,7 @@ class AiOffensiveDetector:
         non_browser_families: Set[str] = set()
         family_sequence: List[str] = []
         classic_scanner_ua = False
+        distinct_browser_uas: Set[str] = set()
         endpoints: Set[str] = set()
 
         # JA4H stack tracking (method-conditioned so GET->POST on same browser isn't flagged)
@@ -589,6 +590,8 @@ class AiOffensiveDetector:
                 classic_scanner_ua = True
             if fam != "standard_browser":
                 non_browser_families.add(fam)
+            if ev.user_agent and ("mozilla/" in ev.user_agent.lower() or "opera/" in ev.user_agent.lower()):
+                distinct_browser_uas.add(ev.user_agent.strip())
             endpoints.add(ev.norm_endpoint)
 
             if ev.ja4h_b:
@@ -668,8 +671,25 @@ class AiOffensiveDetector:
         #    keep-alive reconnects behind a reverse proxy).
         # 4. Filters two-stage high-speed exploit burst scanners (fast_burst_ratio >= 0.80)
         #    that lack multi-cycle sawtooth alternation, multi-tool orchestration, mutations, or CRIFT.
-        has_non_browser = len(non_browser_families) >= 1
+        # 5. Filters classic CVE/.env scanners using User-Agent randomizers (rotating >=5
+        #    distinct browser UAs in a single window with offensive/4xx noise and 0 CRIFT,
+        #    0 self-corrections, 0 lures/canaries). Adversarial-safe: any AI agent that
+        #    reads responses (CRIFT), self-corrects, or touches a lure/canary immediately
+        #    bypasses this guard; benign Corporate NAT (low error_rate, 0 attacks) is not
+        #    mislabelled as a scanner either.
         error_rate = (error_count / n) if n else 0.0
+        ua_randomizer_scanner = (
+            len(distinct_browser_uas) >= 5
+            and n >= self.min_events_for_behavioral
+            and (attack_payload_hits >= 2 or error_rate >= 0.45)
+            and state.crift_causal_hops == 0
+            and self_corrections == 0
+            and len(state.seen_honeytokens) == 0
+            and not state.canary_reused
+            and not state.cross_ip_peers
+        )
+
+        has_non_browser = len(non_browser_families) >= 1
         has_technical_corroboration = (
             attack_payload_hits >= 1
             or paced_mutation_pairs >= 1
@@ -677,8 +697,8 @@ class AiOffensiveDetector:
             or len(state.seen_honeytokens) >= 1
             or len(non_browser_families) >= 2
         )
-        ja4h_spoof_corroborated = ja4h_ua_spoof_switch and has_technical_corroboration
-        tls_ua_mismatch_corroborated = (tls_ua_mismatch_hits >= 2) and has_technical_corroboration
+        ja4h_spoof_corroborated = ja4h_ua_spoof_switch and has_technical_corroboration and not ua_randomizer_scanner
+        tls_ua_mismatch_corroborated = (tls_ua_mismatch_hits >= 2) and has_technical_corroboration and not ua_randomizer_scanner
         passive_browser_crawler = (
             non_browser_families == {"spoofed_browser_script"}
             and attack_payload_hits == 0
@@ -696,7 +716,10 @@ class AiOffensiveDetector:
             or ja4h_spoof_corroborated
             or tls_ua_mismatch_corroborated
         )
-        non_benign_context = (has_non_browser and not passive_browser_crawler) or has_offensive_corroboration
+        non_benign_context = (
+            ((has_non_browser and not passive_browser_crawler) or has_offensive_corroboration)
+            and not ua_randomizer_scanner
+        )
 
         # Scale-invariant log-space bimodality (Otsu + Ashman's D + Sawtooth Cycles)
         bimod = compute_log_bimodality(inter_arrivals)
@@ -724,12 +747,14 @@ class AiOffensiveDetector:
         family_transitions = max(0, len(family_sequence) - 1)
         bidirectional_switch = (
             has_non_browser
+            and not ua_randomizer_scanner
             and family_transitions >= 2
             and len(client_families) >= 2
             and len(set(family_sequence)) < len(family_sequence)
         )
         ja4h_bidir_switch = (
-            len(ja4h_stack_seq) >= 3
+            not ua_randomizer_scanner
+            and len(ja4h_stack_seq) >= 3
             and len(set(ja4h_stack_seq)) >= 2
             and len(set(ja4h_stack_seq)) < len(ja4h_stack_seq)
             and has_technical_corroboration
@@ -784,30 +809,31 @@ class AiOffensiveDetector:
 
         # H1b: Multi-Toolchain Orchestration (UA + JA4H + Anti-Spoof) (max 35)
         toolchain_score = 0.0
-        if has_non_browser and len(client_families) >= 2:
-            toolchain_score += 12.0
-            llr_behavioral += 1.1
-        if len(non_browser_families) >= 2:
-            toolchain_score += 8.0
-            llr_behavioral += 0.9
-        if bidirectional_switch or ja4h_bidir_switch:
-            toolchain_score += 10.0
-            llr_behavioral += 1.3
-        if ja4h_spoof_corroborated:
-            toolchain_score += 15.0
-            llr_behavioral += 2.0
-        if tls_ua_mismatch_corroborated:
-            toolchain_score += 12.0
-            llr_behavioral += 1.6
-        if fast_recon_to_attack and non_benign_context and (has_bimodal_sawtooth or fast_burst_ratio < 0.65):
-            toolchain_score += 5.0
-            llr_behavioral += 0.6
-        if not has_non_browser and has_offensive_corroboration and has_bimodal_sawtooth:
-            toolchain_score += 10.0
-            llr_behavioral += 1.0
-        if state.xff_spoof_count >= 1 and (attack_payload_hits >= 1 or len(state.seen_honeytokens) >= 1):
-            toolchain_score += 8.0
-            llr_behavioral += 1.0
+        if not ua_randomizer_scanner:
+            if has_non_browser and len(client_families) >= 2:
+                toolchain_score += 12.0
+                llr_behavioral += 1.1
+            if len(non_browser_families) >= 2:
+                toolchain_score += 8.0
+                llr_behavioral += 0.9
+            if bidirectional_switch or ja4h_bidir_switch:
+                toolchain_score += 10.0
+                llr_behavioral += 1.3
+            if ja4h_spoof_corroborated:
+                toolchain_score += 15.0
+                llr_behavioral += 2.0
+            if tls_ua_mismatch_corroborated:
+                toolchain_score += 12.0
+                llr_behavioral += 1.6
+            if fast_recon_to_attack and non_benign_context and (has_bimodal_sawtooth or fast_burst_ratio < 0.65):
+                toolchain_score += 5.0
+                llr_behavioral += 0.6
+            if not has_non_browser and has_offensive_corroboration and has_bimodal_sawtooth:
+                toolchain_score += 10.0
+                llr_behavioral += 1.0
+            if state.xff_spoof_count >= 1 and (attack_payload_hits >= 1 or len(state.seen_honeytokens) >= 1):
+                toolchain_score += 8.0
+                llr_behavioral += 1.0
         toolchain_score = min(35.0, toolchain_score)
 
         behavioral_score = round(min(100.0, think_time_score + mutation_score + crift_score + toolchain_score), 2)
@@ -842,7 +868,7 @@ class AiOffensiveDetector:
         # Classic Scanner Discriminator (protects against Nuclei, ffuf, katana, Nikto, SQLMap, ZAP)
         # Strictly physics-gated: a spoofed `User-Agent: Nuclei` with slow paced mutations or CRIFT
         # MUST NOT bypass AI detection via early-return scanner classification (v1.0.4).
-        is_classic_scanner = (
+        is_classic_scanner = ua_randomizer_scanner or (
             n >= 15
             and not has_bimodal_sawtooth
             and len(macro_pauses) == 0
@@ -906,6 +932,8 @@ class AiOffensiveDetector:
                 "behavioral_prob": behavioral_prob,
                 "hybrid_prob": hybrid_prob,
             },
+            "ua_randomizer_scanner": ua_randomizer_scanner,
+            "distinct_browser_uas": len(distinct_browser_uas),
             "is_classic_scanner": is_classic_scanner,
         }
 
