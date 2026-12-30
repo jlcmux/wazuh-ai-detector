@@ -1,0 +1,20 @@
+[package]
+name = "ai-sentinel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "All-in-One Rust Zero-Touch AI Offensive Defense Engine (Proxy/Tarpit, Log Ingestor, Passive PCAP/JA4 Tap, AI Blueprint Mutator, SIEM Exporters)"
+
+[dependencies]
+ai-sentinel-core = { path = "../ai-sentinel-core" }
+bytes = "1.7"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+clap = { version = "4.5", features = ["derive"] }
+http-body-util = "0.1"
+hyper = { version = "1.5", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio", "http1"] }
+ipnet = "2.10"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.41", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "fs", "sync"] }

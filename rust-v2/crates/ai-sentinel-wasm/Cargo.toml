@@ -1,0 +1,15 @@
+[package]
+name = "ai-sentinel-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Sandboxed fail-open Envoy / Istio / Kong / Kubernetes Gateway API Proxy-Wasm filter powered by ai-sentinel-core"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ai-sentinel-core = { path = "../ai-sentinel-core" }
+proxy-wasm = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

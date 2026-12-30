@@ -1,0 +1,79 @@
+# Ready-to-Run Envoy / Kubernetes Gateway API Configuration with Sandboxed Proxy-Wasm
+# Zero-touch on protected web apps:
+#   - Normal traffic goes straight to `real_app_cluster` with <0.1ms HMAC Link header injection
+#   - ONLY hits to polymorphic trap routes (tagged `x-ai-sentinel-route: tarpit`) divert to `ai_sentinel_tarpit`
+static_resources:
+  listeners:
+    - name: public_http
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 8080 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: ingress_http
+                route_config:
+                  name: local_route
+                  virtual_hosts:
+                    - name: protected_app
+                      domains: ["*"]
+                      routes:
+                        # Divert ONLY trap/decoy routes tagged by ai-sentinel-wasm -> isolated Tarpit!
+                        - match:
+                            prefix: "/"
+                            headers:
+                              - name: "x-ai-sentinel-route"
+                                string_match: { exact: "tarpit" }
+                          route:
+                            cluster: ai_sentinel_tarpit
+                        # All normal traffic flows untouched to the real web application
+                        - match: { prefix: "/" }
+                          route:
+                            cluster: real_app_cluster
+                http_filters:
+                  - name: envoy.filters.http.wasm
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.wasm.v3.Wasm
+                      config:
+                        name: "ai_sentinel_wasm"
+                        root_id: "ai_sentinel_root"
+                        fail_open: true
+                        configuration:
+                          "@type": type.googleapis.com/google.protobuf.StringValue
+                          value: |
+                            {
+                              "secret": "change-me-shared-hmac-secret",
+                              "app_profile": "generic"
+                            }
+                        vm_config:
+                          runtime: "envoy.wasm.runtime.v8"
+                          code:
+                            local:
+                              filename: "/opt/ai_sentinel_wasm.wasm"
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+
+  clusters:
+    - name: real_app_cluster
+      type: LOGICAL_DNS
+      lb_policy: ROUND_ROBIN
+      load_assignment:
+        cluster_name: real_app_cluster
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: web-origin, port_value: 8000 }
+
+    - name: ai_sentinel_tarpit
+      type: LOGICAL_DNS
+      lb_policy: ROUND_ROBIN
+      load_assignment:
+        cluster_name: ai_sentinel_tarpit
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: ai-sentinel, port_value: 8088 }
