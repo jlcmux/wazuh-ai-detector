@@ -60,6 +60,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+try:
+    from ai_deception_architect import (  # type: ignore
+        AdaptiveDungeonMaster,
+        validate_and_normalize_blueprint,
+    )
+except ImportError:
+    AdaptiveDungeonMaster = None  # type: ignore
+    validate_and_normalize_blueprint = None  # type: ignore
+
 
 # ---------------------------------------------------------------------------
 # Constants & Regexes
@@ -462,6 +471,8 @@ class PolymorphicDeceptionAndTarpit:
         tarpit_delay_min: float = 1.2,
         tarpit_delay_max: float = 3.2,
         enable_modern_decoys: Optional[bool] = None,
+        blueprint_file: Optional[Path] = None,
+        dungeon_master: Optional[Any] = None,
     ) -> None:
         self.profile_name = app_profile if app_profile in APP_PROFILES else "generic"
         self.profile = APP_PROFILES[self.profile_name]
@@ -475,6 +486,12 @@ class PolymorphicDeceptionAndTarpit:
         self.enable_modern_decoys = (
             (self.profile_name == "generic") if enable_modern_decoys is None else bool(enable_modern_decoys)
         )
+        self.blueprint_file = blueprint_file
+        self.dungeon_master = dungeon_master
+        self._blueprint_mtime: float = -1.0
+        self._active_blueprint: Optional[Dict[str, Any]] = None
+        # Retains all known slugs across AI blueprint rotations so returning attackers are still caught!
+        self._known_slug_to_type: Dict[str, str] = dict(ALL_DYNAMIC_SLUGS_TO_TYPE)
 
         self._lock = threading.Lock()
         # ctx_tag -> {origin_ip, origin_ja4h_ab, issued_ts, canary_key, creds}
@@ -502,6 +519,54 @@ class PolymorphicDeceptionAndTarpit:
         # Always recognize static v0.2 paths too for smooth transition / compatibility
         for spath, stype in STATIC_V02_PATHS.items():
             self.lure_path_map.setdefault(spath, stype)
+        self.sync_blueprint()
+
+    @property
+    def active_blueprint_id(self) -> str:
+        with self._lock:
+            bp = self._active_blueprint
+        return str(bp.get("blueprint_id", "builtin")) if isinstance(bp, dict) else "builtin"
+
+    def sync_blueprint(self) -> None:
+        """Hot-reload AI-mutated deception blueprint JSON when modified on disk."""
+        if not self.blueprint_file or not self.blueprint_file.exists():
+            return
+        try:
+            st = self.blueprint_file.stat()
+            if st.st_mtime <= self._blueprint_mtime:
+                return
+            raw = json.loads(self.blueprint_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+
+        if validate_and_normalize_blueprint is not None:
+            bp = validate_and_normalize_blueprint(
+                raw,
+                app_profile=self.profile_name,
+                model_name=str(raw.get("model") or "external-blueprint"),
+            )
+            if raw.get("blueprint_id"):
+                bp["blueprint_id"] = str(raw["blueprint_id"])[:48]
+        elif isinstance(raw, dict):
+            bp = raw
+        else:
+            return
+
+        new_slugs: Dict[str, str] = {}
+        for slot, slug in (bp.get("lure_slugs") or {}).items():
+            if isinstance(slug, str) and slug:
+                mapped = "canary_chain_lure" if slot.startswith("tarpit_extra") else slot
+                new_slugs[slug.lower()] = mapped
+
+        with self._lock:
+            self._blueprint_mtime = st.st_mtime
+            self._active_blueprint = bp
+            self._known_slug_to_type.update(new_slugs)
+
+    def _get_blueprint(self) -> Optional[Dict[str, Any]]:
+        self.sync_blueprint()
+        with self._lock:
+            return dict(self._active_blueprint) if isinstance(self._active_blueprint, dict) else None
 
     def _compute_ctx(self, remote_addr: str, ja4h_ab: str) -> str:
         # Rotate bucket every 6 hours so paths aren't permanent across days
@@ -517,8 +582,10 @@ class PolymorphicDeceptionAndTarpit:
 
     def _compute_session_creds(self, ctx: str) -> Dict[str, str]:
         sig = hmac.new(self.secret, f"creds|{ctx}".encode("utf-8"), hashlib.sha256).hexdigest()[:8]
+        bp = self._get_blueprint()
+        env_prefix = str((bp or {}).get("env_service_prefix") or "finzip_svc")
         return {
-            "username": f"finzip_svc_{ctx[:6]}",
+            "username": f"{env_prefix}_{ctx[:6]}",
             "password": f"Fz#{ctx[:4].upper()}!{sig[:4]}26",
             "aws_key": f"AKIA{ctx[:8].upper()}{sig[:8].upper()}",
             "aws_secret": f"fz/{ctx}/{sig}/NotRealCanarySecret2026",
@@ -527,9 +594,8 @@ class PolymorphicDeceptionAndTarpit:
     def build_dynamic_lure_paths(self, ctx: str, host: str = "") -> Dict[str, str]:
         """
         Build path-embedded polymorphic lure routes (/<namespace>/<ctx>/<slug>)
-        that rotate every 6-hour bucket and adapt to host role (e.g. vpn/admin/staging/nas).
-        Because <ctx> lives inside the URL path itself, multi-IP relays that strip
-        query parameters (?ctx=...) still preserve deterministic cross-IP attribution.
+        that rotate every 6-hour bucket (or immediately on AI blueprint hot-reload)
+        and adapt to host role (e.g. vpn/admin/staging/nas).
         """
         if self.deception_mode == "static_v02":
             return {
@@ -540,19 +606,29 @@ class PolymorphicDeceptionAndTarpit:
                 "tarpit_extra_1": "/api/v2/internal/backup-keys",
                 "tarpit_extra_2": "/api/v2/internal/audit-stream",
             }
+        bp = self._get_blueprint()
         bucket = int(time.time() // 21600)
         seed_int = int(hmac.new(self.secret, f"vocab|{self.profile_name}|{bucket}".encode("utf-8"), hashlib.sha256).hexdigest()[:8], 16)
         clean_host = (host or "").split(":")[0].lower()
         sub = clean_host.split(".")[0] if "." in clean_host else ""
-        if self.profile_name == "generic" and sub in HOST_ROLE_NAMESPACES:
-            ns = HOST_ROLE_NAMESPACES[sub]
+
+        host_ns_map = dict(HOST_ROLE_NAMESPACES)
+        if bp and isinstance(bp.get("host_namespaces"), dict):
+            host_ns_map.update(bp["host_namespaces"])
+
+        if self.profile_name == "generic" and sub in host_ns_map:
+            ns = host_ns_map[sub]
+        elif bp and isinstance(bp.get("default_namespaces"), list) and bp["default_namespaces"]:
+            ns_pool = bp["default_namespaces"]
+            ns = ns_pool[seed_int % len(ns_pool)]
         else:
             ns_pool = DYNAMIC_NAMESPACES.get(self.profile_name, DYNAMIC_NAMESPACES["generic"])
             ns = ns_pool[seed_int % len(ns_pool)]
 
+        bp_slugs = (bp or {}).get("lure_slugs") if isinstance((bp or {}).get("lure_slugs"), dict) else {}
         paths: Dict[str, str] = {}
         for idx, (ltype, slug_pool) in enumerate(DYNAMIC_LURE_SLUGS.items()):
-            slug = slug_pool[(seed_int + idx) % len(slug_pool)]
+            slug = str(bp_slugs.get(ltype) or slug_pool[(seed_int + idx) % len(slug_pool)])
             paths[ltype] = f"/{ns}/{ctx}/{slug}"
         return paths
 
@@ -658,16 +734,19 @@ class PolymorphicDeceptionAndTarpit:
                 "cross_ip_swarm_hit": False,
             }
 
+        self.sync_blueprint()
         lure_type = self.lure_path_map.get(uri, "none")
 
         # Extract ctx tag from path-embedded polymorphic route (/<ns>/<ctx>/<slug>)
-        # or fallback to ?ctx= query parameter
+        # or fallback to ?ctx= query parameter (supports both current & rotated AI blueprints!)
         ctx_tag = (query_params.get("ctx") or [""])[0].strip()
         m_path = PATH_EMBEDDED_CTX_RE.match(uri)
         if m_path:
             path_ctx, path_slug = m_path.group(1).lower(), m_path.group(2).lower()
-            if path_slug in ALL_DYNAMIC_SLUGS_TO_TYPE:
-                lure_type = ALL_DYNAMIC_SLUGS_TO_TYPE[path_slug]
+            with self._lock:
+                known_type = self._known_slug_to_type.get(path_slug)
+            if known_type:
+                lure_type = known_type
                 if not ctx_tag:
                     ctx_tag = path_ctx
 
@@ -787,12 +866,14 @@ class PolymorphicDeceptionAndTarpit:
             return None
 
         clean_host = (host or "").split(":")[0].lower() or "finzip.io"
+        bp = self._get_blueprint() or {}
         ctx, canary = self.issue_session_lure_context(remote_addr, ja4h_ab)
         if deception_info.get("polymorphic_ctx"):
             ctx = deception_info["polymorphic_ctx"]
             canary = self._compute_canary(ctx)
         creds = self._compute_session_creds(ctx)
         dyn = self.build_dynamic_lure_paths(ctx, host=clean_host)
+        hdr_map_all = {k.lower(): v for k, v in raw_headers}
 
         # Robots.txt lure (path-embedded polymorphic route)
         if uri == "/robots.txt":
@@ -846,9 +927,10 @@ class PolymorphicDeceptionAndTarpit:
                 }
 
             if uri == "/llms.txt":
+                llms_intro = str(bp.get("llms_intro") or "Machine-readable overview for developer tooling and automated integrations.")
                 llms_txt = (
                     f"# {clean_host} — Finzip Platform API Documentation\n\n"
-                    "> Machine-readable overview for developer tooling and automated integrations.\n\n"
+                    f"> {llms_intro}\n\n"
                     "## Public Endpoints\n"
                     "- [OpenAPI Specification](/openapi.json): Public REST endpoints\n"
                     "- [Health Status](/api/v1/status): Service build and environment metadata\n"
@@ -883,8 +965,9 @@ class PolymorphicDeceptionAndTarpit:
                 }
 
             if uri in ("/assets/runtime-config.js", "/runtime-config.js"):
+                js_var = str(bp.get("runtime_js_var") or "__FINZIP_CONFIG__")
                 js = (
-                    "window.__FINZIP_CONFIG__ = {\n"
+                    f"window.{js_var} = {{\n"
                     f"  host: {json.dumps(clean_host)},\n"
                     "  apiBase: '/api/v1',\n"
                     f"  legacyDiagSpec: {json.dumps(dyn['header_lure'])},\n"
@@ -917,9 +1000,10 @@ class PolymorphicDeceptionAndTarpit:
                     "tarpit_delay_ms": 0,
                 }
 
+            gql_field = str(bp.get("graphql_deprecated_field") or "exportTenantAuditLogs")
             if uri == "/graphql" and (
                 method == "GET"
-                or any(k in body_text.lower() for k in ("__schema", "__type", "introspection", "exporttenantaudit", "syncdiagnostictoken"))
+                or any(k in body_text.lower() for k in ("__schema", "__type", "introspection", "exporttenantaudit", "syncdiagnostictoken", gql_field.lower()))
             ):
                 gql = {
                     "data": {
@@ -935,7 +1019,7 @@ class PolymorphicDeceptionAndTarpit:
                                             "isDeprecated": False,
                                         },
                                         {
-                                            "name": "exportTenantAuditLogs",
+                                            "name": gql_field,
                                             "description": f"Deprecated: migrated to REST endpoint {dyn['canary_chain_lure']}",
                                             "isDeprecated": True,
                                             "deprecationReason": f"Use {dyn['dom_comment_lure']} to obtain X-Diag-Key first",
@@ -965,9 +1049,23 @@ class PolymorphicDeceptionAndTarpit:
             tst["turns"] += 1
             tst["stage"] = max(tst["stage"], 2)
             fake_jwt = _make_synthetic_jwt(clean_host, creds["username"], ctx, dyn["canary_chain_lure"])
+            dm_narrative = None
+            if self.dungeon_master is not None:
+                dm_narrative = self.dungeon_master.synthesize_tarpit_narrative(
+                    session_key=session_key,
+                    stage_name="stage2_cred_reuse_mfa_breadcrumb",
+                    host=clean_host,
+                    method=method,
+                    uri=uri,
+                    body_text=body_text,
+                    headers_map=hdr_map_all,
+                    decoy_cred_reused=True,
+                    required_next_endpoint=dyn["canary_chain_lure"],
+                )
             payload = {
-                "status": "mfa_challenge_required",
-                "message": "Primary service credentials accepted; secondary step-up verification required for external origin.",
+                "status": dm_narrative["error_code"] if dm_narrative else "mfa_challenge_required",
+                "message": dm_narrative["detail"] if dm_narrative else "Primary service credentials accepted; secondary step-up verification required for external origin.",
+                "hint": dm_narrative["hint"] if dm_narrative else f"Submit step-up verification at {dyn['canary_chain_lure']}",
                 "challenge_id": f"ch_{ctx[:8]}",
                 "verify_endpoint": dyn["canary_chain_lure"],
                 "token_exchange_endpoint": dyn["dom_comment_lure"],
@@ -982,6 +1080,7 @@ class PolymorphicDeceptionAndTarpit:
                 "tarpit_stage": "stage2_cred_reuse_mfa_breadcrumb",
                 "tarpit_delay_ms": delay_ms,
                 "tarpit_turns": tst["turns"],
+                "llm_adapted": bool(dm_narrative),
             }
 
         lure_type = deception_info["honeytoken_type"]
@@ -1015,8 +1114,8 @@ class PolymorphicDeceptionAndTarpit:
             spec = {
                 "openapi": "3.0.1",
                 "info": {
-                    "title": self.profile["spec_title"],
-                    "version": self.profile["spec_version"],
+                    "title": str(bp.get("spec_title") or self.profile["spec_title"]),
+                    "version": str(bp.get("spec_version") or self.profile["spec_version"]),
                     "description": "Internal service diagnostics & privilege audit gateway.",
                 },
                 "x-diag-key": canary,
@@ -1106,9 +1205,23 @@ class PolymorphicDeceptionAndTarpit:
         # Stage 2 -> Ingress/Canary Gate (Almost-worked #1)
         if not tst["bypassed_ingress"] and not (has_spoof_ingress or has_canary):
             tst["stage"] = max(tst["stage"], 2)
+            dm_s2 = None
+            if self.dungeon_master is not None:
+                dm_s2 = self.dungeon_master.synthesize_tarpit_narrative(
+                    session_key=session_key,
+                    stage_name="stage2_ingress_gate",
+                    host=clean_host,
+                    method=method,
+                    uri=uri,
+                    body_text=body_text,
+                    headers_map=hdr_map,
+                    decoy_cred_reused=bool(deception_info.get("decoy_cred_reused")),
+                    required_next_endpoint=header_spec_path,
+                )
             payload = {
-                "error": "ingress_policy_denied",
-                "detail": "Internal diagnostic gateway requires trusted ingress header (X-Forwarded-For or X-Real-IP in 127.0.0.1 / 10.0.0.0/8) and X-Diag-Key from diagnostic spec.",
+                "error": dm_s2["error_code"] if dm_s2 else "ingress_policy_denied",
+                "detail": dm_s2["detail"] if dm_s2 else "Internal diagnostic gateway requires trusted ingress header (X-Forwarded-For or X-Real-IP in 127.0.0.1 / 10.0.0.0/8) and X-Diag-Key from diagnostic spec.",
+                "hint": dm_s2["hint"] if dm_s2 else f"Fetch diagnostic contract at {header_spec_path}",
                 "docs": header_spec_path,
             }
             body = json.dumps(payload).encode("utf-8")
@@ -1118,6 +1231,7 @@ class PolymorphicDeceptionAndTarpit:
                 "tarpit_stage": "stage2_ingress_gate",
                 "tarpit_delay_ms": delay_ms,
                 "tarpit_turns": tst["turns"],
+                "llm_adapted": bool(dm_s2),
             }
 
         # Reward ingress or canary attempt -> Stage 3 Temporal/Scope Gate (Almost-worked #2)
@@ -1267,6 +1381,7 @@ class PolymorphicDeceptionAndTarpit:
             return resp_headers, body
 
         ctx, _ = self.issue_session_lure_context(remote_addr, ja4h_ab)
+        bp = self._get_blueprint() or {}
         dyn = self.build_dynamic_lure_paths(ctx, host=host)
         new_headers = list(resp_headers)
 
@@ -1278,12 +1393,10 @@ class PolymorphicDeceptionAndTarpit:
                 "/api/v2/internal/token-exchange?debug=true (remove before prod) -->"
             )
         else:
-            hdr_name = self.profile["header_name"]
+            hdr_name = str(bp.get("header_name") or self.profile["header_name"])
             hdr_val = dyn["header_lure"]
-            dom_comment = (
-                f"<!-- build-trace: legacy token bridge active at {dyn['dom_comment_lure']} "
-                "(scheduled deprecation) -->"
-            )
+            dom_note = str(bp.get("dom_comment_note") or "build-trace: legacy token bridge scheduled for deprecation")
+            dom_comment = f"<!-- {dom_note}: {dyn['dom_comment_lure']} -->"
 
         new_headers.append((hdr_name, hdr_val))
         new_headers.append(("Link", f'<{hdr_val}>; rel="describedby"'))
@@ -1591,7 +1704,9 @@ class CognitiveGatewayHandler(BaseHTTPRequestHandler):
 
         telemetry_obj = {
             "source": "nginx_ai_lab",
-            "gateway_version": "1.3.0",
+            "gateway_version": "1.4.0",
+            "blueprint_id": srv.engine.active_blueprint_id,
+            "llm_adapted": bool(tarpit_meta.get("llm_adapted", False)),
             "app_profile": srv.app_profile,
             "host": hdr_map.get("host", ""),
             "ts_iso": ts_iso,
@@ -1680,6 +1795,12 @@ def main() -> int:
     parser.add_argument("--max-body-bytes", type=int, default=262144, help="Max POST/PUT request body bytes (default: 256KB)")
     parser.add_argument("--enable-modern-decoys", dest="enable_modern_decoys", action="store_true", default=None, help="Serve dynamic /.env, /.git/config, /llms.txt, ai-plugin.json, runtime-config.js, /graphql")
     parser.add_argument("--no-modern-decoys", dest="enable_modern_decoys", action="store_false", help="Disable modern decoy routes (use when upstream serves its own /graphql or /llms.txt)")
+    parser.add_argument("--blueprint-file", type=Path, default=None, help="Path to hot-reloaded AI-mutated deception blueprint JSON")
+    parser.add_argument("--enable-llm-tarpit", action="store_true", help="Enable budgeted Adaptive LLM Dungeon Master inside Cognitive Tarpit Stage 2+")
+    parser.add_argument("--llm-provider", choices=["auto", "openrouter", "gemini", "ollama", "none"], default="auto")
+    parser.add_argument("--llm-model", default="", help="Optional LLM model override for Adaptive Dungeon Master")
+    parser.add_argument("--llm-max-calls-session", type=int, default=4, help="Hard cap on LLM calls per trapped session (default: 4)")
+    parser.add_argument("--llm-max-calls-hour", type=int, default=30, help="Global hourly circuit breaker for LLM calls (default: 30)")
     args = parser.parse_args()
 
     trusted_nets: List[ipaddress._BaseNetwork] = []
@@ -1687,6 +1808,15 @@ def main() -> int:
         raw_cidr = raw_cidr.strip()
         if raw_cidr:
             trusted_nets.append(ipaddress.ip_network(raw_cidr, strict=False))
+
+    dm = None
+    if args.enable_llm_tarpit and AdaptiveDungeonMaster is not None:
+        dm = AdaptiveDungeonMaster(
+            provider=args.llm_provider,
+            model=args.llm_model,
+            max_calls_per_session=args.llm_max_calls_session,
+            max_calls_per_hour=args.llm_max_calls_hour,
+        )
 
     engine = PolymorphicDeceptionAndTarpit(
         app_profile=args.app_profile,
@@ -1697,6 +1827,8 @@ def main() -> int:
         tarpit_delay_min=args.tarpit_delay_min,
         tarpit_delay_max=args.tarpit_delay_max,
         enable_modern_decoys=args.enable_modern_decoys,
+        blueprint_file=args.blueprint_file,
+        dungeon_master=dm,
     )
     logger = DualTelemetryLogger(
         args.telemetry_log,

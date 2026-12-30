@@ -960,6 +960,194 @@ class TestWazuhAiDetectorV1(unittest.TestCase):
         self.assertIn(f"/remote/saml/{ctx}/", hdr_dict["link"])
         self.assertIn(f"/remote/saml/{ctx}/".encode("utf-8"), out_body)
 
+    def test_v14_blueprint_validator_blocks_collisions_and_bad_slugs(self) -> None:
+        """
+        Regression test (v1.4.0): Deterministic validator must sanitize LLM output,
+        reject collisions with real routes (`/openapi.json`, `/login`), reject bad
+        header/JS identifiers, and produce 6 unique URL-safe lure slugs.
+        """
+        from ai_deception_architect import validate_and_normalize_blueprint
+
+        noisy_llm_out = {
+            "default_namespaces": ["/api/v1/status", "v2/clearing", "../etc/passwd", "api/v2/reconcile"],
+            "host_namespaces": {"vpn": "edge/saml-idp", "admin": "INVALID SPACE!!"},
+            "lure_slugs": {
+                "robots_lure": "openapi.json",  # collides with reserved /openapi.json
+                "header_lure": "clearing-contract",  # missing .json -> normalized
+                "dom_comment_lure": "federated-bridge",
+                "canary_chain_lure": "elevated-ledger",
+                "tarpit_extra_1": "kms-export",
+                "tarpit_extra_2": "jwks-audit",
+            },
+            "header_name": "BadHeaderNoX",
+            "runtime_js_var": "123_invalid_ident",
+            "env_service_prefix": "fz_ops_svc",
+            "graphql_deprecated_field": "exportClearingAuditLogs",
+            "dom_comment_note": "<script>alert(1)</script> legacy migration note",
+        }
+        bp = validate_and_normalize_blueprint(noisy_llm_out, model_name="mock-flash")
+        self.assertEqual(bp["default_namespaces"], ["v2/clearing", "api/v2/reconcile"])
+        self.assertEqual(bp["host_namespaces"]["vpn"], "edge/saml-idp")
+        self.assertEqual(bp["host_namespaces"]["admin"], "console/iam")  # fallback
+        self.assertNotEqual(bp["lure_slugs"]["robots_lure"], "openapi.json")
+        self.assertEqual(bp["lure_slugs"]["header_lure"], "clearing-contract.json")
+        self.assertEqual(bp["lure_slugs"]["tarpit_extra_2"], "jwks-audit.json")
+        self.assertEqual(len(set(bp["lure_slugs"].values())), 6)
+        self.assertEqual(bp["header_name"], "X-API-Diagnostics")  # fallback
+        self.assertEqual(bp["runtime_js_var"], "__FINZIP_CONFIG__")  # fallback
+        self.assertEqual(bp["env_service_prefix"], "fz_ops_svc")
+        self.assertNotIn("<script>", bp["dom_comment_note"])
+
+    def test_v14_gateway_hot_reload_blueprint_and_retains_historical_slugs(self) -> None:
+        """
+        Regression test (v1.4.0): Gateway hot-reloads AI blueprints with zero downtime
+        AND retains previously rotated slugs so an attacker returning after a rotation
+        still triggers `honeytoken_hit` and `cross_ip_swarm_hit`.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            bp_file = Path(tmpdir) / "active_blueprint.json"
+            bp_v1 = {
+                "blueprint_id": "bp_test_v1",
+                "model": "mock-v1",
+                "default_namespaces": ["v2/clearing", "v1/settlement"],
+                "host_namespaces": {"api": "api/v2/clearing"},
+                "lure_slugs": {
+                    "robots_lure": "clearing-dump",
+                    "header_lure": "clearing-spec.json",
+                    "dom_comment_lure": "clearing-handover",
+                    "canary_chain_lure": "clearing-sessions",
+                    "tarpit_extra_1": "clearing-keys",
+                    "tarpit_extra_2": "clearing-jwks.json",
+                },
+                "header_name": "X-Clearing-Spec",
+                "runtime_js_var": "__CLEARING_CFG__",
+                "env_service_prefix": "clr_svc",
+                "graphql_deprecated_field": "exportClearingLogs",
+            }
+            bp_file.write_text(json.dumps(bp_v1), encoding="utf-8")
+
+            eng = PolymorphicDeceptionAndTarpit(
+                app_profile="generic",
+                deception_mode="polymorphic",
+                defense_mode="cognitive_tarpit",
+                secret_key="v14-reload-secret",
+                tarpit_delay_min=0.0,
+                tarpit_delay_max=0.0,
+                blueprint_file=bp_file,
+            )
+            self.assertEqual(eng.active_blueprint_id, "bp_test_v1")
+            ctx_a, _ = eng.issue_session_lure_context("198.51.100.50", "ge11nn080000_dddddddddddd")
+            old_dyn = eng.build_dynamic_lure_paths(ctx_a, host="api.finzip.io")
+            self.assertEqual(old_dyn["dom_comment_lure"], f"/api/v2/clearing/{ctx_a}/clearing-handover")
+
+            # Hot-reload to Blueprint v2 with completely different vocabulary
+            bp_v2 = {
+                "blueprint_id": "bp_test_v2",
+                "model": "mock-v2",
+                "default_namespaces": ["v3/treasury", "v2/ledger"],
+                "host_namespaces": {"api": "api/v3/treasury"},
+                "lure_slugs": {
+                    "robots_lure": "treasury-export",
+                    "header_lure": "treasury-schema.json",
+                    "dom_comment_lure": "treasury-oidc-sync",
+                    "canary_chain_lure": "treasury-roles",
+                    "tarpit_extra_1": "treasury-vault",
+                    "tarpit_extra_2": "treasury-cursor.json",
+                },
+                "header_name": "X-Treasury-Contract",
+                "runtime_js_var": "__TREASURY_ENV__",
+                "env_service_prefix": "trs_svc",
+                "graphql_deprecated_field": "exportTreasuryAudit",
+            }
+            # Bump mtime explicitly so hot-reload detects change even within same second
+            bp_file.write_text(json.dumps(bp_v2), encoding="utf-8")
+            os.utime(bp_file, (os.path.getmtime(bp_file) + 5, os.path.getmtime(bp_file) + 5))
+
+            new_dyn = eng.build_dynamic_lure_paths(ctx_a, host="api.finzip.io")
+            self.assertEqual(eng.active_blueprint_id, "bp_test_v2")
+            self.assertEqual(new_dyn["dom_comment_lure"], f"/api/v3/treasury/{ctx_a}/treasury-oidc-sync")
+
+            # IP_B returns with IP_A's OLD v1 route -> STILL caught + cross-IP proven!
+            dec_old = eng.inspect_request_deception(old_dyn["dom_comment_lure"], {}, [], "", "198.51.100.51")
+            self.assertTrue(dec_old["honeytoken_hit"])
+            self.assertEqual(dec_old["honeytoken_type"], "dom_comment_lure")
+            self.assertTrue(dec_old["cross_ip_swarm_hit"])
+            self.assertEqual(dec_old["cross_ip_origin"], "198.51.100.50")
+
+    def test_v14_adaptive_dungeon_master_budget_cache_and_hmac_binding(self) -> None:
+        """
+        Regression test (v1.4.0): Adaptive Dungeon Master tailors Stage 2+ responses,
+        caches by (attack_family, stage, host_role) so repeat calls cost $0, enforces
+        hard per-session call budget with deterministic fallback, and ALWAYS preserves
+        the deterministic HMAC `{ctx}` verify_endpoint.
+        """
+        from ai_deception_architect import AdaptiveDungeonMaster
+
+        calls = []
+
+        def fake_llm(sys_p, usr_p, cfg, **kw):
+            calls.append(usr_p)
+            return {
+                "error_code": "federated_mfa_step_up",
+                "detail": "Service credential verified; federated step-up attestation required.",
+                "hint": "Present X-Diag-Key at the step-up verification endpoint.",
+            }
+
+        dm = AdaptiveDungeonMaster(
+            provider="none",
+            max_calls_per_session=1,
+            max_calls_per_hour=5,
+            llm_caller=fake_llm,
+        )
+        eng = PolymorphicDeceptionAndTarpit(
+            app_profile="generic",
+            deception_mode="polymorphic",
+            defense_mode="cognitive_tarpit",
+            secret_key="v14-dm-secret",
+            tarpit_delay_min=0.0,
+            tarpit_delay_max=0.0,
+            dungeon_master=dm,
+        )
+        ja4h = "ge11nn080000_eeeeeeeeeeee"
+        ctx, _ = eng.issue_session_lure_context("198.51.100.60", ja4h)
+        creds = eng._compute_session_creds(ctx)
+        body = json.dumps({"email": creds["username"], "password": creds["password"]})
+
+        # 1st trapped POST triggers 1 LLM call and preserves deterministic HMAC verify_endpoint
+        d1 = eng.inspect_request_deception("/api/v1/auth/login", {}, [], body, "198.51.100.60")
+        r1 = eng.build_lure_or_tarpit_response(
+            "/api/v1/auth/login", {}, [], "198.51.100.60", ja4h, d1,
+            host="api.finzip.io", method="POST", body_text=body
+        )
+        assert r1
+        self.assertEqual(r1[0], 401)
+        self.assertTrue(r1[3]["llm_adapted"])
+        j1 = json.loads(r1[2].decode("utf-8"))
+        self.assertEqual(j1["status"], "federated_mfa_step_up")
+        self.assertIn(f"/{ctx}/", j1["verify_endpoint"])
+        self.assertEqual(len(calls), 1)
+
+        # 2nd identical pattern hits pattern cache -> 0 additional LLM calls!
+        r2 = eng.build_lure_or_tarpit_response(
+            "/api/v1/auth/login", {}, [], "198.51.100.60", ja4h, d1,
+            host="api.finzip.io", method="POST", body_text=body
+        )
+        assert r2
+        self.assertTrue(r2[3]["llm_adapted"])
+        self.assertEqual(len(calls), 1)
+
+        # New uncached pattern for same session exceeds max_calls_per_session=1 -> deterministic fallback!
+        dyn = eng.build_dynamic_lure_paths(ctx, host="api.finzip.io")
+        d3 = eng.inspect_request_deception(dyn["canary_chain_lure"], {}, [], "", "198.51.100.60")
+        r3 = eng.build_lure_or_tarpit_response(
+            dyn["canary_chain_lure"], {}, [], "198.51.100.60", ja4h, d3,
+            host="api.finzip.io", method="GET", body_text=""
+        )
+        assert r3
+        self.assertEqual(r3[0], 403)
+        self.assertFalse(r3[3]["llm_adapted"])
+        self.assertEqual(len(calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
